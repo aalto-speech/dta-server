@@ -9,7 +9,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app, onboarding
-from app.models.onboarding import OnboardingRequest
+from app.models.onboarding import (
+    APP_VERSION_MAX_LENGTH,
+    LANGUAGE_MAX_LENGTH,
+    LANGUAGES_MAX_COUNT,
+    OnboardingRequest,
+)
 
 
 @pytest.fixture
@@ -220,48 +225,27 @@ def test_onboarding_endpoint_accepts_string_year(
     assert captured["moved_to_finland"] == 2016
 
 
-def test_onboarding_endpoint_rejects_invalid_moved_to_finland_string(
-    monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("value", [
+    "not-a-year",
+    9999,           # past the max year
+    "9" * 20,
+    "9" * 5000,     # past int()'s digit limit
+])
+def test_onboarding_endpoint_rejects_invalid_moved_to_finland(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, value: str | int,
 ):
-    """Non-numeric, non-'before_2015' strings for moved_to_finland should error at model conversion."""
+    """An invalid moved_to_finland is a 422 from the request model, not a 500."""
 
+    calls = []
     monkeypatch.setattr(
-        "app.services.onboarding_service.create_user", lambda data: None)
+        "app.services.onboarding_service.create_user", calls.append)
 
-    with TestClient(app, raise_server_exceptions=False) as test_client:
-        response = test_client.post(
-            "/onboarding", data=_valid_onboarding_form_data(moved_to_finland="not-a-year")
-        )
+    response = client.post(
+        "/onboarding", data=_valid_onboarding_form_data(moved_to_finland=value))
 
-    assert response.status_code == 500
-    assert response.json() == {
-        "detail": {
-            "type": "INTERNAL_SERVER_ERROR",
-            "message": "Internal server error"
-        }
-    }
-
-
-def test_onboarding_endpoint_rejects_moved_to_finland_too_large(
-    monkeypatch: pytest.MonkeyPatch
-):
-    """Years greater than the allowed max should raise during CreateUserInput validation."""
-
-    monkeypatch.setattr(
-        "app.services.onboarding_service.create_user", lambda data: None)
-
-    with TestClient(app, raise_server_exceptions=False) as test_client:
-        response = test_client.post(
-            "/onboarding", data=_valid_onboarding_form_data(moved_to_finland=9999)
-        )
-
-    assert response.status_code == 500
-    assert response.json() == {
-        "detail": {
-            "type": "INTERNAL_SERVER_ERROR",
-            "message": "Internal server error"
-        }
-    }
+    assert response.status_code == 422
+    assert response.json()["detail"]["errors"][0]["loc"] == ["body", "moved_to_finland"]
+    assert not calls
 
 
 def test_onboarding_endpoint_other_languages_string_conversion(
@@ -383,3 +367,55 @@ def test_onboarding_accepts_a_naive_local_time_ahead_of_utc(client: TestClient):
     )
 
     assert response.status_code == 201
+
+
+@pytest.mark.parametrize("field, value", [
+    ("app_version", "1" * (APP_VERSION_MAX_LENGTH + 1)),
+    ("native_languages", "x" * (LANGUAGE_MAX_LENGTH + 1)),
+    ("other_languages", "x" * (LANGUAGE_MAX_LENGTH + 1)),
+    # Repeated form fields.
+    ("other_languages", ["Finnish"] * (LANGUAGES_MAX_COUNT + 1)),
+    # Form values arrive as a list, so this is one over-long entry, not split.
+    ("native_languages", "Finnish\n" * LANGUAGE_MAX_LENGTH),
+])
+def test_onboarding_refuses_oversized_free_text_and_stores_nothing(
+    client: TestClient, field: str, value: str | list[str],
+):
+    """Free-text metadata is bounded, so one request cannot store megabytes in a row."""
+
+    data = _valid_onboarding_form_data(**{field: value})
+
+    response = client.post("/onboarding", data=data)
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["errors"][0]["loc"] == ["body", field]
+    assert _rows_for(data["guid"]) == []
+
+
+def test_onboarding_accepts_free_text_at_the_limits(client: TestClient):
+    """Values exactly at each limit are accepted; padding whitespace does not count."""
+
+    sentence = "English and a little Swedish ".ljust(LANGUAGE_MAX_LENGTH, "!")
+    data = _valid_onboarding_form_data(
+        app_version="2.1.0+build.7".ljust(APP_VERSION_MAX_LENGTH, "0"),
+        native_languages=[f"  {sentence}  "],
+        other_languages="\n".join(["Swedish"] * LANGUAGES_MAX_COUNT),
+    )
+
+    response = client.post("/onboarding", data=data)
+
+    assert response.status_code == 201
+    assert _rows_for(data["guid"]) == [(data["guid"],)]
+
+
+def test_onboarding_model_bounds_languages_after_splitting_a_string():
+    """A newline-separated string is split before the count limit is applied."""
+
+    data = _valid_onboarding_form_data(
+        native_languages="\n".join(["Finnish"] * (LANGUAGES_MAX_COUNT + 1)))
+
+    with pytest.raises(ValueError, match="at most"):
+        OnboardingRequest(**data)
+
+    data["native_languages"] = "\n".join(["Finnish"] * LANGUAGES_MAX_COUNT)
+    assert OnboardingRequest(**data).native_languages == ["Finnish"] * LANGUAGES_MAX_COUNT

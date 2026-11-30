@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 
 class Gender(StrEnum):
@@ -59,6 +59,40 @@ MovedToFinland = Literal["before_2015"] | str | int
 CONSENT_TIMESTAMP_EARLIEST = datetime(2025, 1, 1, tzinfo=timezone.utc)
 CONSENT_TIMESTAMP_MAX_AHEAD = timedelta(days=1)
 
+# Free-text bounds, so one request cannot store megabytes. app_version matches POST /events.
+APP_VERSION_MAX_LENGTH = 32
+LANGUAGES_MAX_COUNT = 20
+LANGUAGE_MAX_LENGTH = 256
+
+
+def normalize_moved_to_finland(value: MovedToFinland | None) -> MovedToFinland | None:
+    """Return a year >= 2015 as an int, or 'before_2015'. Idempotent."""
+
+    if value is None:
+        return None
+
+    if isinstance(value, str) and value == "before_2015":
+        return value
+
+    if isinstance(value, str):
+        try:
+            value = int(value)
+        except ValueError as exc:
+            raise ValueError(
+                "year must be an integer or 'before_2015'") from exc
+
+    # Treat any year before 2015 as "before_2015"
+    if value < 2015:
+        return "before_2015"
+
+    # Checking an edge case if the server's clock is configured wrong
+    max_year = max(datetime.now().year, 2100)
+
+    if value > max_year:
+        raise ValueError(f"year must be less than or equal to {max_year}")
+
+    return value
+
 
 class OnboardingRequest(BaseModel):
     """Onboarding request payload.
@@ -89,7 +123,8 @@ class OnboardingRequest(BaseModel):
     consent_timestamp: datetime
     finnish_self_assessment: CEFRLevel
 
-    app_version: str | None = None
+    app_version: str | None = Field(
+        default=None, max_length=APP_VERSION_MAX_LENGTH)
     age_group: AgeGroup | None = None
     finnish_learning_duration: LearningDuration | None = None
     gender: Gender | None = None
@@ -141,18 +176,31 @@ class OnboardingRequest(BaseModel):
     @field_validator("native_languages", "other_languages")
     @classmethod
     def validate_languages(cls, value: str | list[str] | None) -> list[str] | None:
-        """Convert newline-separated language strings into lists; empty means null."""
+        """Convert newline-separated language strings into bounded lists; empty means null."""
 
         if isinstance(value, str):
             languages = [lang.strip()
                          for lang in value.split("\n") if lang.strip()]
-            return languages or None
-
-        if isinstance(value, list):
+        elif isinstance(value, list):
             languages = [lang.strip() for lang in value if lang.strip()]
-            return languages or None
+        else:
+            return value
 
-        return value
+        if len(languages) > LANGUAGES_MAX_COUNT:
+            raise ValueError(
+                f"at most {LANGUAGES_MAX_COUNT} languages may be given.")
+        if any(len(lang) > LANGUAGE_MAX_LENGTH for lang in languages):
+            raise ValueError(
+                f"each language must not exceed {LANGUAGE_MAX_LENGTH} characters.")
+
+        return languages or None
+
+    @field_validator("moved_to_finland")
+    @classmethod
+    def validate_moved_to_finland(cls, value: MovedToFinland | None) -> MovedToFinland | None:
+        """Validate here so a bad year is a 422, not a 500 from CreateUserInput."""
+
+        return normalize_moved_to_finland(value)
 
 
 class CreateUserInput(BaseModel):
@@ -176,27 +224,4 @@ class CreateUserInput(BaseModel):
     def validate_moved_to_finland(cls, value: MovedToFinland | None) -> MovedToFinland | None:
         """Normalize moved_to_finland into a stored value."""
 
-        if value is None:
-            return None
-
-        if isinstance(value, str) and value == "before_2015":
-            return value
-
-        if isinstance(value, str):
-            try:
-                value = int(value)
-            except ValueError as exc:
-                raise ValueError(
-                    "year must be an integer or 'before_2015'") from exc
-
-        # Treat any year before 2015 as "before_2015"
-        if value < 2015:
-            return "before_2015"
-
-        # Checking an edge case if the server's clock is configured wrong
-        max_year = max(datetime.now().year, 2100)
-
-        if value > max_year:
-            raise ValueError(f"year must be less than or equal to {max_year}")
-
-        return value
+        return normalize_moved_to_finland(value)

@@ -165,18 +165,19 @@ life of the study without breaking account creation:
 | --- | --- | --- |
 | `gender` | enum | `woman`, `man`, `other`, `prefer_not_to_answer` |
 | `age_group` | enum | `age_18_28`, `age_29_39`, `age_40_50`, `age_51_61`, `age_62_plus` |
-| `native_languages` | string or repeated field | Free text (e.g. `Vietnamese`); newline-separated also accepted |
-| `other_languages` | string or repeated field | Free text; may be empty |
+| `native_languages` | string or repeated field | Free text (e.g. `Vietnamese`); newline-separated also accepted. At most 20 entries of 256 characters each |
+| `other_languages` | string or repeated field | Free text; may be empty. At most 20 entries of 256 characters each |
 | `moved_to_finland` | string | A 4-digit year ≥ 2015, or `before_2015`. No longer collected by the app since 2.0.0; historical rows keep their values |
 | `finnish_learning_duration` | enum | `months_0_3` … `years_10_plus`. No longer collected since app 2.0.0 |
 | `background_form_completed` | bool | |
 | `background_form_timestamp` | ISO 8601 datetime | |
-| `app_version` | string | Recorded for analytics; please send it |
+| `app_version` | string | Recorded for analytics; please send it. At most 32 characters, as on `POST /events` |
 
 **Unknown fields are ignored, not rejected** — a newer app can start sending a question
 before the server knows it. (They are not stored yet; promoting them to columns is a
 server release.) Values that ARE provided are still validated: a wrong enum value is
-still a 422 — the tiering forgives absence, not garbage. There is deliberately no
+still a 422 — the tiering forgives absence, not garbage, and so is free text past the
+limits above. There is deliberately no
 server-side defaulting (a fabricated `A1` would corrupt the cohort for everyone else).
 
 `native_languages` and `other_languages` accept either one value or the field repeated
