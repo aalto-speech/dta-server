@@ -80,9 +80,10 @@ analysing it:
   validation are dropped and logged on the server.
 - How long each panel stayed open is the `user_event_durations` view. A `NULL`
   `closed_at` / `duration_ms` means the closing event never arrived (the app was killed,
-  or the event was dropped), not a zero duration. A view is not a table, so it is not in
-  the CSV export: query it on a database snapshot (below), for example
-  `sqlite3 -header -csv dta-snapshot.db "SELECT * FROM user_event_durations"`.
+  or the event was dropped), not a zero duration. The export script writes it as
+  `user_event_durations.csv`, computed from `user_events` at export time, so the two
+  files always agree. On a database snapshot (below), query it directly:
+  `sqlite3 -csv -header dta-snapshot.db "SELECT * FROM user_event_durations"`.
 - Deleting a user deletes their events with them, like their assessments.
 
 The portable way to find any volume's host path (works on every server, staging or
@@ -109,7 +110,8 @@ ssh -i ~/.ssh/keyname.pem ubuntu@<server-ip> '~/export_server_data.sh --out-dir 
 scp -i ~/.ssh/keyname.pem -r ubuntu@<server-ip>:/tmp/dta_export ./
 ```
 
-Useful flags: `--no-audio` (CSVs only), `--prune-audio` (see below), `--table NAME`.
+Useful flags: `--no-audio` (CSVs only), `--prune-audio` (see below), `--table NAME`
+(a table or a view, such as `user_event_durations`).
 
 **Moving recordings off the server** (`--prune-audio`) — when your own storage is the
 archive of record and the server should not keep old copies:

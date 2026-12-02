@@ -13,7 +13,7 @@ DEFAULT_AUDIO_DIR="$(dirname "$DB_PATH")/audio"
 AUDIO_DIR="${AUDIO_DIR:-$DEFAULT_AUDIO_DIR}"
 OUT_DIR=""
 TABLES=()
-DEFAULT_TABLES=(users assessments feedback user_requests user_cefr_history user_events)
+DEFAULT_TABLES=(users assessments feedback user_requests user_cefr_history user_events user_event_durations)
 USING_DEFAULT_TABLES=0
 SKIPPED_TABLES=()
 WITH_AUDIO=1
@@ -21,7 +21,7 @@ PRUNE_AUDIO=0
 
 usage() {
   cat <<'EOF'
-Export DTA data: SQLite tables as CSV, plus the audio recordings they reference.
+Export DTA data: SQLite tables and views as CSV, plus the audio recordings they reference.
 
 Usage:
   export_server_data.sh [options]
@@ -38,14 +38,16 @@ Options:
                      the server only after it has been transferred successfully.
                      Use when the server is not the archive of record and old data
                      should not linger (deletion requests, storage hygiene).
-  --table NAME       Export one table. Can be repeated.
-  --tables A,B,C     Export comma-separated table names.
+  --table NAME       Export one table or view. Can be repeated.
+  --tables A,B,C     Export comma-separated table or view names.
   -h, --help         Show this help.
 
-Default tables:
-  users, assessments, feedback, user_requests, user_cefr_history, user_events
-  A default table the database does not have yet (a backup from before v1.5.0 has no
-  user_events) is skipped with a note. A table named with --table/--tables must exist.
+Default tables and views:
+  users, assessments, feedback, user_requests, user_cefr_history, user_events,
+  user_event_durations (a view: written as CSV like a table, computed at export time)
+  A default the database does not have yet (a backup from before v1.5.0 has no
+  user_events or user_event_durations) is skipped with a note. A table or view named
+  with --table/--tables must exist.
 
 Examples:
   export_server_data.sh
@@ -85,7 +87,7 @@ trim() {
 require_identifier() {
   local value="$1"
   if [[ ! "$value" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
-    echo "Invalid table name: $value" >&2
+    echo "Invalid table or view name: $value" >&2
     exit 1
   fi
 }
@@ -106,6 +108,9 @@ order_clause() {
 
   if grep -Eq '^[0-9]+\|id\|' <<< "$columns"; then
     printf ' ORDER BY "id"'
+  elif grep -Eq '^[0-9]+\|guid\|' <<< "$columns" && grep -Eq '^[0-9]+\|opened_at\|' <<< "$columns"; then
+    # user_event_durations: each learner's panel openings in the order they happened.
+    printf ' ORDER BY "guid", "opened_at"'
   elif grep -Eq '^[0-9]+\|guid\|' <<< "$columns" && grep -Eq '^[0-9]+\|task_id\|' <<< "$columns"; then
     printf ' ORDER BY "guid", "task_id"'
   elif grep -Eq '^[0-9]+\|guid\|' <<< "$columns"; then
@@ -121,18 +126,20 @@ export_table() {
   table_sql="$(sql_identifier "$table")"
 
   local exists
-  exists="$(sqlite3 -readonly -noheader "$DB_PATH" "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '$table';")"
-  if [[ "$exists" != "1" ]]; then
+  # Views export like tables: SELECT * on a view returns its rows as of this moment.
+  local kind
+  kind="$(sqlite3 -readonly -noheader "$DB_PATH" "SELECT type FROM sqlite_master WHERE type IN ('table', 'view') AND name = '$table';")"
+  if [[ -z "$kind" ]]; then
     # An older schema, not a typo: still export the rest, and say what was left out.
     if [[ "$USING_DEFAULT_TABLES" -eq 1 ]]; then
-      echo "Skipped table: $table is not in this database (older schema, see docs/UPDATING.md)" >&2
+      echo "Skipped: $table is not in this database (older schema, see docs/UPDATING.md)" >&2
       SKIPPED_TABLES+=("$table")
       return
     fi
     local available
-    available="$(sqlite3 -readonly -noheader "$DB_PATH" "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name;")"
-    echo "Missing table: $table" >&2
-    echo "Available tables:" >&2
+    available="$(sqlite3 -readonly -noheader "$DB_PATH" "SELECT name || CASE type WHEN 'view' THEN '  (view)' ELSE '' END FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name;")"
+    echo "Missing table or view: $table" >&2
+    echo "Available tables and views:" >&2
     echo "$available" >&2
     exit 1
   fi
@@ -142,11 +149,12 @@ export_table() {
 
   local output_path="$OUT_DIR/$table.csv"
   local query="SELECT * FROM $table_sql$clause;"
-  sqlite3 -readonly -header -csv "$DB_PATH" "$query" > "$output_path"
+  # -csv before -header: newer sqlite3 (3.5x) resets headers when -csv comes second.
+  sqlite3 -readonly -csv -header "$DB_PATH" "$query" > "$output_path"
 
   local count
   count="$(sqlite3 -readonly -noheader "$DB_PATH" "SELECT COUNT(*) FROM $table_sql;")"
-  printf '%s (%s rows)\n' "$output_path" "$count"
+  printf '%s (%s rows%s)\n' "$output_path" "$count" "$([[ "$kind" == "view" ]] && echo ', view')"
   EXPORTED_TABLE_COUNT=$((EXPORTED_TABLE_COUNT + 1))
   EXPORTED_ROW_COUNT=$((EXPORTED_ROW_COUNT + count))
 }
@@ -351,7 +359,7 @@ if [[ "$WITH_AUDIO" -eq 1 ]]; then
 fi
 
 echo ""
-echo "Done. Exported $EXPORTED_TABLE_COUNT table(s), $EXPORTED_ROW_COUNT row(s), $EXPORTED_AUDIO_COUNT recording(s)."
+echo "Done. Exported $EXPORTED_TABLE_COUNT table(s)/view(s), $EXPORTED_ROW_COUNT row(s), $EXPORTED_AUDIO_COUNT recording(s)."
 if [[ ${#SKIPPED_TABLES[@]} -gt 0 ]]; then
   echo "Skipped, not in this database: ${SKIPPED_TABLES[*]}"
 fi
