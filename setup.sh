@@ -182,7 +182,7 @@ SERVICE_PATH="dta-compose.service" # Path of the systemd user service file to fe
 
 if [[ ${#CONFIG_FILES[@]} -eq 0 ]]; then
   # Default configuration files to fetch from the repository
-  CONFIG_FILES=("Caddyfile" "compose.yaml")
+  CONFIG_FILES=("Caddyfile" "compose.yaml" "scripts/update.sh")
 fi
 
 # Validate critical inputs to prevent command injection
@@ -522,6 +522,9 @@ fetch_configuration() {
     local out="${conf_dir}/${config_file##*/}"
     log "Fetching file '${config_file}' to '${out}'..."
     fetch_file "${config_file}" "${out}"
+    if [[ "${out}" == *.sh ]]; then
+      chmod 755 "${out}"
+    fi
   done
 
   unset conf_dir
