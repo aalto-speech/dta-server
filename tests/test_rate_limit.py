@@ -166,6 +166,35 @@ def test_onboarding_is_limited_per_ip(client: TestClient, limited):  # pylint: d
     _assert_rate_limited(response)
 
 
+@pytest.mark.parametrize(("host", "key"), [
+    ("192.0.2.7", "192.0.2.7"),
+    ("2001:db8:1:2::1", "2001:db8:1:2::/64"),
+    ("2001:db8:1:2:ffff:ffff:ffff:ffff", "2001:db8:1:2::/64"),
+    ("2001:db8:1:3::1", "2001:db8:1:3::/64"),
+    ("::1", "::/64"),
+    ("::ffff:192.0.2.7", "192.0.2.7"),
+    ("fe80::1%eth0", "fe80::/64"),
+    ("unknown", "unknown"),
+    ("testclient", "testclient"),
+])
+def test_ip_key_counts_ipv6_per_64(host: str, key: str):
+    assert rate_limit.ip_key(host) == key
+
+
+def test_onboarding_limit_covers_a_whole_ipv6_64(limited):  # pylint: disable=unused-argument
+    """A client cannot dodge the per-IP limit by taking a new address in its /64."""
+
+    limit = rate_limit.ONBOARDING_PER_IP.limit
+    for n in range(limit):
+        with TestClient(app, client=(f"2001:db8:1:2::{n + 1:x}", 50000)) as test_client:
+            assert test_client.post("/onboarding", data=_onboarding_form()).status_code == 201
+
+    with TestClient(app, client=("2001:db8:1:2::beef", 50000)) as same_64:
+        _assert_rate_limited(same_64.post("/onboarding", data=_onboarding_form()))
+    with TestClient(app, client=("2001:db8:1:3::1", 50000)) as next_64:
+        assert next_64.post("/onboarding", data=_onboarding_form()).status_code == 201
+
+
 def test_level_changes_are_limited_per_user(client: TestClient, limited):  # pylint: disable=unused-argument
     first, second = _onboarding_form(), _onboarding_form()
     for form in (first, second):

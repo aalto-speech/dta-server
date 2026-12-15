@@ -227,7 +227,8 @@ with `unauthorized`, the token expired — re-run the login commands above.
 | Ship to production               | PR `dev`→`main`, publish a Release, pull `:latest` on prod         |
 | Roll back production             | set `DTA_TAG=<previous version>` in env, pull those tags, restart  |
 | See build status                 | <https://github.com/aalto-speech/dta-server/actions>               |
-| Update server config files       | [UPDATING.md](./UPDATING.md)                                       |
+| Update a server (images + DB)    | `~/dta/update.sh` on that server — see [UPDATING.md](./UPDATING.md) |
+| Update server config files       | `~/dta/update.sh --config` — see [UPDATING.md](./UPDATING.md)      |
 | Provision a brand-new server     | [SETUP.md](./SETUP.md) (+ [POUTA.md](./POUTA.md) for the VM)       |
 | Understand the scorer            | [../inference/README.md](../inference/README.md)                   |
 | Find / download the data         | [DATA.md](./DATA.md)                                               |
