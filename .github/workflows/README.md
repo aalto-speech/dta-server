@@ -8,8 +8,8 @@ The CI (Continuous Integration) workflow runs linting and tests on Ubuntu 24.04 
 
 **Triggers:**
 
-- Runs on every push to the `dev` branch.
-- Runs on every pull request targeting the `dev` or `main` branches.
+- Runs on every push to `dev` or a version branch (`x.y.z`, e.g. `1.6.0`).
+- Runs on every pull request targeting `dev`, `main`, or a version branch.
 - Runs when a release is published.
 - Supports manual execution with `workflow_dispatch`.
 
