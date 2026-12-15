@@ -3,8 +3,8 @@
 # ghcr.io/aalto-speech/dta-server/inference with the SAME tags, so a release moves both
 # together and staging/production never run mismatched code.
 #
-# Trigger is unchanged and comes from ci.yaml: a push to `dev` produces :staging, a release
-# off `main` produces :latest. Production is therefore untouched until a release, exactly as
+# Trigger comes from ci.yaml: a push to `dev` or a version branch (x.y.z) produces :staging,
+# a release off `main` produces :latest. Production is therefore untouched until a release, exactly as
 # for the app image.
 #
 # The inference image is ~10 GB (CUDA + torch) and takes several minutes to build. The
