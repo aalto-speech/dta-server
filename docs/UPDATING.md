@@ -20,12 +20,17 @@ ssh -i ~/.ssh/keyname.pem <user>@<floating-ip>
 ~/dta/update.sh
 ```
 
+> [!NOTE]
+> `update.sh` is supported for updating to releases **after v1.5.1**, from v1.5.1 or later.
+> Older versions may work but are not guaranteed; for those, use the
+> [manual steps](#updating-the-dta-server-manually) and [migrations](#schema-changes).
+
 It works the same on staging and production (the tag comes from `DTA_TAG` in
 `~/.config/dta/env`) and does, in order:
 
 1. pulls both images **while the stack keeps running**, and stops right there with
-   "Nothing to update" if the running containers already use them. It compares with the
-   containers, not with what was pulled before, so if a run fails partway, running it
+   "Nothing to update" if the stack is up and its containers already use them. It checks
+   the containers, not what was pulled before, so if a run fails partway, running it
    again finishes the update;
 2. compares `Caddyfile`, `compose.yaml`, `dta-compose.service` and itself with the
    versions in the release it just pulled, and tells you which differ;
@@ -184,7 +189,7 @@ compose project name.)
 
 ## Updating the Configuration Files
 
-The configuration files (`Caddyfile`, `compose.yaml`, `dta-compose.service`, etc.) are only fetched during the initial setup (with the `setup.sh` script), so there is no set plan for updating the files. However, you can update them by re-fetching them with `curl`.
+`~/dta/update.sh --config` updates the configuration files (`Caddyfile`, `compose.yaml`, `dta-compose.service` and the script itself), as described in [Quick update](#quick-update-recommended). To update them by hand instead, re-fetch them with `curl`:
 
 1. Connect to the server.
 2. Go to the `dta` directory:

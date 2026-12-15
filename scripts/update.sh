@@ -11,6 +11,9 @@
 # unless you pass --config, which shows each diff and asks before replacing: production's
 # compose.yaml has hand-made GPU settings.
 #
+# Supported for updating to releases after v1.5.1, from v1.5.1 or later. Older versions may
+# work but are not guaranteed.
+#
 # Usage (on the server, as the user that owns the stack):
 #
 #   ~/dta/update.sh              # the normal update
@@ -29,6 +32,7 @@ GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 APP_IMAGE="ghcr.io/aalto-speech/dta-server"
 INFERENCE_IMAGE="ghcr.io/aalto-speech/dta-server/inference"
 DB_VOLUME="${DB_VOLUME:-dta_database}"
+CONTAINERS=(dta dta-inference caddy)
 # Seconds to wait for the app to answer after the restart.
 APP_WAIT="${APP_WAIT:-90}"
 
@@ -61,6 +65,7 @@ Options:
 
 The image tag comes from DTA_TAG in ${ENV_FILE}
 (unset = latest = production, staging = staging, vX.Y.Z = a pinned release / rollback).
+Supported for releases after v1.5.1, updating from v1.5.1 or later.
 EOF
 }
 
@@ -99,6 +104,24 @@ image_id() { podman image inspect --format '{{.Id}}' "$1" 2>/dev/null || true; }
 
 # Image a container was created from; empty if there is no such container.
 container_image_id() { podman container inspect --format '{{.Image}}' "$1" 2>/dev/null || true; }
+
+# True if every container runs and the app answers.
+stack_is_up() {
+  local name
+  for name in "${CONTAINERS[@]}"; do
+    [[ "$(podman container inspect --format '{{.State.Running}}' "${name}" 2>/dev/null)" == true ]] || return 1
+  done
+  app_get /status >/dev/null
+}
+
+# True if any of the stack's containers exists, running or not.
+containers_exist() {
+  local name
+  for name in "${CONTAINERS[@]}"; do
+    if podman container exists "${name}"; then return 0; fi
+  done
+  return 1
+}
 
 # The release the app image was built from: "1.5.0" on releases, "staging-<sha>" on dev.
 image_version() {
@@ -161,19 +184,17 @@ OLD_TAG_APP_ID="$(image_id "${APP_IMAGE}:${TAG}")"
 OLD_TAG_INF_ID="$(image_id "${INFERENCE_IMAGE}:${TAG}")"
 OLD_APP_ID="$(container_image_id dta)"
 OLD_INF_ID="$(container_image_id dta-inference)"
-STACK_PRESENT=1
-if [[ -z "${OLD_APP_ID}" || -z "${OLD_INF_ID}" ]]; then
-  # No containers (stack down): the tag is the best guess of what ran last.
-  STACK_PRESENT=0
-  OLD_APP_ID="${OLD_APP_ID:-${OLD_TAG_APP_ID}}"
-  OLD_INF_ID="${OLD_INF_ID:-${OLD_TAG_INF_ID}}"
-fi
+# No containers: the tag is the best guess of what ran last.
+OLD_APP_ID="${OLD_APP_ID:-${OLD_TAG_APP_ID}}"
+OLD_INF_ID="${OLD_INF_ID:-${OLD_TAG_INF_ID}}"
+STACK_UP=0
+if stack_is_up; then STACK_UP=1; fi
 OLD_VERSION="$(image_version "${OLD_APP_ID}")"
-if [[ "${STACK_PRESENT}" == 1 ]]; then
+if [[ "${STACK_UP}" == 1 ]]; then
   info "Running now: ${OLD_VERSION:-unknown}"
 else
-  warn "The stack's containers are not there (stopped, or a previous update failed)."
-  info "Last pulled: ${OLD_VERSION:-unknown}"
+  warn "The stack is not fully running (stopped, or a previous update failed)."
+  info "Last version: ${OLD_VERSION:-unknown}"
 fi
 
 # ---------------------------------------------------------------------------- pull
@@ -201,9 +222,9 @@ if [[ "${OLD_APP_ID}" != "${NEW_APP_ID}" || "${OLD_INF_ID}" != "${NEW_INF_ID}" ]
 else
   ok "Images are already up to date (${NEW_VERSION:-unknown})"
 fi
-# A stack that is down still needs migrating and starting.
+# A stack that is down or broken still needs migrating and starting.
 UPDATE_NEEDED="${IMAGES_CHANGED}"
-if [[ "${STACK_PRESENT}" == 0 ]]; then
+if [[ "${STACK_UP}" == 0 ]]; then
   UPDATE_NEEDED=1
   info "The database will be migrated and the stack started."
 fi
@@ -226,7 +247,6 @@ for repo_path in "${CONFIG_REPO_PATHS[@]}"; do
   fi
 done
 
-SERVICE_CHANGED=0
 CONFIG_APPLIED=0
 if [[ ${#CHANGED_CONFIG[@]} -gt 0 && "${UPDATE_CONFIG}" == 1 ]]; then
   for repo_path in "${CHANGED_CONFIG[@]}"; do
@@ -249,7 +269,6 @@ if [[ ${#CHANGED_CONFIG[@]} -gt 0 && "${UPDATE_CONFIG}" == 1 ]]; then
       mv "${remote}" "${local_path}"
       ok "Updated ${local_path} (old copy: ${local_path}.bak)"
       CONFIG_APPLIED=1
-      if [[ "${repo_path}" == "${SERVICE}" ]]; then SERVICE_CHANGED=1; fi
     else
       info "Kept ${local_path}"
     fi
@@ -282,19 +301,31 @@ else
   (Private repo? Set GITHUB_TOKEN.)"
 fi
 
+# Also looked up before the stop. A missing volume means a wrong name, not a new server:
+# carrying on would start the new app without migrating the real database.
+DB_DIR="$(podman volume inspect --format '{{.Mountpoint}}' "${DB_VOLUME}" 2>/dev/null)" ||
+  die "Database volume ${DB_VOLUME} not found. The running stack was not touched.
+  Find its name with 'podman volume ls' and re-run with DB_VOLUME=<name>."
+DB_PATH="${DB_DIR}/dta.db"
+
 # ---------------------------------------------------------------------------- stop
 step "Stopping the stack"
-if [[ "${SERVICE_CHANGED}" == 1 ]]; then
-  systemctl --user daemon-reload
-fi
+systemctl --user daemon-reload # in case the unit file changed, now or in a failed run
 systemctl --user stop "${SERVICE}"
+# systemd skips the unit's 'compose down' if the unit had failed or was never started, so
+# make sure: the migrations need the app stopped, and the start needs new containers.
+if containers_exist; then
+  (cd "${APP_DIR}" && podman compose down) || true
+fi
+if containers_exist; then
+  die "The stack's containers could not be removed, so the database was not migrated.
+  Look at: podman ps -a"
+fi
 ok "Stopped"
 
 # ---------------------------------------------------------------------------- migrate
 step "Migrating the database"
-DB_DIR="$(podman volume inspect --format '{{.Mountpoint}}' "${DB_VOLUME}" 2>/dev/null || true)"
-DB_PATH="${DB_DIR}/dta.db"
-if [[ -z "${DB_DIR}" || ! -f "${DB_PATH}" ]]; then
+if [[ ! -f "${DB_PATH}" ]]; then
   info "No database yet in volume ${DB_VOLUME}; the app creates it on start."
 else
   info "Database: ${DB_PATH}"
@@ -313,13 +344,18 @@ fi
 
 # ---------------------------------------------------------------------------- start
 step "Starting the stack"
-systemctl --user start "${SERVICE}"
-ok "Started"
+STARTED=0
+if systemctl --user start "${SERVICE}"; then
+  STARTED=1
+  ok "Started"
+else
+  warn "${SERVICE} failed to start. Check: journalctl --user -u ${SERVICE}"
+fi
 
 # ---------------------------------------------------------------------------- verify
 step "Checking that the app answers"
 HEALTHY=0
-for ((i = 0; i < APP_WAIT; i += 3)); do
+for ((i = 0; STARTED == 1 && i < APP_WAIT; i += 3)); do
   if status="$(app_get /status)"; then
     HEALTHY=1
     ok "App:       ${status}"
@@ -348,7 +384,11 @@ fi
 
 # ---------------------------------------------------------------------------- result
 if [[ "${HEALTHY}" != 1 ]]; then
-  printf '\n%s✘ The app did not answer within %ss.%s\n' "${RED}" "${APP_WAIT}" "${RESET}" >&2
+  if [[ "${STARTED}" == 1 ]]; then
+    printf '\n%s✘ The app did not answer within %ss.%s\n' "${RED}" "${APP_WAIT}" "${RESET}" >&2
+  else
+    printf '\n%s✘ The stack did not start.%s\n' "${RED}" "${RESET}" >&2
+  fi
   echo "  Look at:  podman ps -a;  podman logs dta" >&2
   if [[ -n "${OLD_APP_ID}" && "${IMAGES_CHANGED}" == 1 ]]; then
     cat >&2 <<EOF

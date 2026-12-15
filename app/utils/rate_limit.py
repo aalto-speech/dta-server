@@ -5,7 +5,9 @@ run after the user is known to exist, so made-up guids add no counters.
 
 Counters are in-memory fixed windows: per worker, reset on restart. Behind Caddy the
 client IP comes from X-Forwarded-For, which needs FORWARDED_ALLOW_IPS (compose.yaml).
+IPv6 clients are counted per /64 network, not per address (see `ip_key`).
 """
+import ipaddress
 import math
 import threading
 import time
@@ -143,10 +145,33 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+# An IPv6 client normally holds a whole /64 (RFC 7934) and can pick a new address in it
+# for every request, so per-address counters would let it walk past every per-IP limit.
+IPV6_PREFIX = 64
+
+
+def ip_key(host: str) -> str:
+    """The key per-IP limits count against: an IPv4 address, or an IPv6 address's /64.
+
+    IPv4-mapped IPv6 (::ffff:192.0.2.1) counts as the IPv4 address it carries. Anything
+    that is not an address (e.g. "unknown") is used as it is.
+    """
+
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.IPv6Network((int(address), IPV6_PREFIX), strict=False))
+    return str(address)
+
+
 def per_ip(rule: RateLimit) -> Callable[[Request], None]:
     """Build a FastAPI dependency that applies `rule` to the client's IP address."""
 
     def _dependency(request: Request) -> None:
-        enforce(rule, client_ip(request))
+        enforce(rule, ip_key(client_ip(request)))
 
     return _dependency

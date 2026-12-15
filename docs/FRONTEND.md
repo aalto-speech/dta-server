@@ -102,7 +102,8 @@ returns **429** `RATE_LIMITED` with a `Retry-After` header and the same number i
 `detail.retry_after_seconds`. Wait that long before retrying; do not retry in a loop.
 
 The limits are far above what one learner does in normal use, and several learners on the
-same network (a classroom, a mobile carrier) share only the per-address limits:
+same network (a classroom, a mobile carrier) share only the per-address limits. Over IPv6,
+"one address" means one /64 network, since a device can change addresses inside its /64:
 
 | What | Limit |
 | --- | --- |
