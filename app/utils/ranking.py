@@ -9,6 +9,8 @@ release.
 - Nothing is shown to the bottom half of a cohort. See docs/FUTURE_PLAN.md.
 """
 
+from app.models.analytics import ComparisonDisplay
+
 # "Top N%". No finer rungs near the top: next to an exact place they give away the cohort
 # size. "#1, top 9%" can only mean 12 learners.
 _PERCENT_RUNGS = (1, 5, 10, 25, 50)
@@ -31,7 +33,7 @@ def _round_up_to_rung(value: float, rungs: tuple[int, ...]) -> int | None:
     return None
 
 
-def build_display(rank: int, cohort_size: int) -> dict[str, int | None]:
+def build_display(rank: int, cohort_size: int) -> ComparisonDisplay:
     """Bucket a raw rank into the values the app is allowed to display.
 
     Args:
@@ -39,19 +41,18 @@ def build_display(rank: int, cohort_size: int) -> dict[str, int | None]:
         cohort_size: Number of learners in the cohort.
 
     Returns:
-        dict: `top_percent` and `top_rank`, either of which may be None. Both None
-            means the app displays no position -- score and CEFR band only.
+        ComparisonDisplay: Both fields are None when the app should show no position.
     """
 
     if cohort_size <= 0 or rank < 1:
-        return {"top_percent": None, "top_rank": None}
+        return ComparisonDisplay()
 
     top_percent_raw = (rank / cohort_size) * 100
 
     if top_percent_raw > _DISPLAY_CUTOFF_PERCENT:
-        return {"top_percent": None, "top_rank": None}
+        return ComparisonDisplay()
 
-    return {
-        "top_percent": _round_up_to_rung(top_percent_raw, _PERCENT_RUNGS),
-        "top_rank": _round_up_to_rung(rank, _RANK_RUNGS),
-    }
+    return ComparisonDisplay(
+        top_percent=_round_up_to_rung(top_percent_raw, _PERCENT_RUNGS),
+        top_rank=_round_up_to_rung(rank, _RANK_RUNGS),
+    )
