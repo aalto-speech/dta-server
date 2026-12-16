@@ -53,6 +53,8 @@ scores — and those are where integrations actually go wrong.
 - Request body limit is 10 MB (enforced by the proxy and again by the app). The proxy's
   413 is `FILE_TOO_LARGE` with `max_size_bytes` only (no `size_bytes`); its other errors,
   such as a 502 while the server restarts, are `HTTP_ERROR`. Both use the envelope below.
+- An unknown path (404), a wrong method (405) and a malformed multipart body (400) are also
+  `HTTP_ERROR`. Before v1.6.0 these three sent `detail` as a plain string.
 
 ### Error format
 
