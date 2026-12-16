@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -19,7 +19,7 @@ from app.models.events import (
 def to_utc(value: datetime) -> datetime:
     """Normalise an aware datetime to UTC."""
 
-    return value.astimezone(timezone.utc)
+    return value.astimezone(UTC)
 
 
 def validate_events(

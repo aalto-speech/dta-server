@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Self
 from uuid import UUID
 
 from fastapi import File, Form, UploadFile
@@ -7,9 +7,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.validators import audio
 
-# Scores are CEFR values on a 0-6 scale (0 = below A1, 1 = A1, 2 = A2, 3 = B1,
-# 4 = B2, 5 = C1, 6 = C2). The served model's calibrated output is capped at
-# 3.5 (B1+); the bound exists so the schema states the true scale, not a limit.
+# CEFR scale: 0 = below A1, 1 = A1, 2 = A2, 3 = B1, 4 = B2, 5 = C1, 6 = C2.
+# The current model's calibrated output is capped at 3.5.
 Score = Annotated[float, Field(ge=0, le=6)]
 
 
@@ -53,11 +52,11 @@ class SpeechAssessmentRequest(BaseModel):
     @classmethod
     def as_form(
         cls,
-        guid: UUID = Form(...),
-        file: UploadFile = File(...),
-        task_id: int = Form(...),
-        description: str | None = Form(default=None),
-    ) -> "SpeechAssessmentRequest":
+        guid: Annotated[UUID, Form()],
+        file: Annotated[UploadFile, File()],
+        task_id: Annotated[int, Form()],
+        description: Annotated[str | None, Form()] = None,
+    ) -> Self:
         """Build the model from multipart form fields."""
 
         return cls(guid=guid, file=file, task_id=task_id, description=description)
@@ -81,22 +80,18 @@ class DimensionLabel(BaseModel):
 
 
 class ContentRelevance(BaseModel):
-    """Does the transcript answer the task that was set?
+    """Whether the transcript answers the task. Never changes a score.
 
-    A side channel: it is computed after scoring and never changes a score. Absent from the
-    response when the check did not run (disabled, older inference image, or the judge
-    failed) -- absence means "not checked", never "off topic".
+    Null in the response when the check did not run: that means "not checked", not
+    "off topic".
 
     Attributes:
         relevance (str): "on_topic" | "partial" | "off_topic".
-        confidence (float): The judge's probability for the verdict it returned,
-            renormalised over the three labels. An `off_topic` verdict below the server's
-            threshold is returned as `partial` instead, so a hesitant judge annotates rather
-            than withholds.
-        reason (str | None): Short English explanation, fixed per verdict rather than
-            generated -- null when on topic. Localise from `relevance`, not from this text.
-        judge (str): Prompt/version identifier for the judgement, so stored verdicts stay
-            interpretable after the prompt changes.
+        confidence (float): The judge's probability for its verdict. An `off_topic` verdict
+            below the server's threshold is returned as `partial`.
+        reason (str | None): Fixed English explanation per verdict, null when on topic.
+            Localise from `relevance`, not from this text.
+        judge (str): Version of the prompt that produced the verdict.
     """
 
     relevance: str
@@ -110,26 +105,20 @@ class SpeechAssessmentResponse(BaseModel):
 
     Attributes:
         assessment_id (int): The created assessment ID.
-        task_id (int): Echo of the task id that was scored. Clients should assert
-            it equals the id they sent: a mismatch means the score was computed
-            against the wrong task, which is otherwise silent.
+        task_id (int): The task that was scored. Clients should check that it is the one
+            they sent.
         scores (SpeechAssessmentScores): The individual scores. Only `proficiency`
-            is calibrated; the four dimensions are raw model outputs on the same
-            CEFR scale.
+            is calibrated.
         transcript (str): The transcribed text.
-        cefr_label (str): Coarse CEFR label for `proficiency`, FLOORED to the band
-            (2.9 -> "A2"). Prefer showing labels in the UI: "2.1" reads as a mark
-            out of 5.
-        cefr_label_fine (str): Half-step CEFR label, ROUNDED to the nearest half
-            step (2.3 -> "A2+", 2.75 -> "B1"). Not a floor-based interval.
-        dimension_labels (dict[str, DimensionLabel]): The same labels for each of
-            fluency, pronunciation, range, accuracy, so a client rendering five
-            labelled rows derives none of them locally.
-        clipped (bool): True when the raw prediction fell outside the calibrator's
-            range, so `proficiency` is a boundary value (the model cannot resolve
-            above B1+ / 3.5) rather than a measurement.
+        cefr_label (str): CEFR label for `proficiency`: A1, A2 or B1. Show labels rather
+            than scores, since "2.1" reads as a mark out of 5.
+        cefr_label_fine (str): The same with the plus level: A1, A2, A2+ or B1.
+        dimension_labels (dict[str, DimensionLabel]): The same labels for fluency,
+            pronunciation, range and accuracy.
+        clipped (bool): True when `proficiency` is a boundary of the calibrated range
+            rather than a measurement.
         content (ContentRelevance | None): Topical relevance of the answer to the
-            task. Null when the check did not run; treat null as "show the score".
+            task. Null when the check did not run.
     """
 
     assessment_id: int
@@ -146,10 +135,7 @@ class SpeechAssessmentResponse(BaseModel):
 class AssessmentCreateInput(BaseModel):
     """Internal DB input for creating a speech assessment record.
 
-    `content_relevance` / `content_confidence` are stored so the study can separate answers
-    that addressed the task from ones that did not. Null for every row scored before the
-    check existed, and for any row where it failed open -- so analysis must treat null as
-    "unknown", not as "on topic".
+    Null `content_*` values mean the relevance check did not run, not "on topic".
     """
 
     guid: UUID
