@@ -1,8 +1,11 @@
-import os
+import asyncio
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
-from uuid import UUID, uuid4
+from typing import Any
+from uuid import uuid4
 
+from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
@@ -15,8 +18,7 @@ from app.models.speech_assessment import (
     SpeechAssessmentResponse,
     SpeechAssessmentScores,
 )
-from app.utils import cefr
-from app.utils import rate_limit
+from app.utils import cefr, rate_limit
 from app.utils.asa_client import ASAClient, ASAError
 from app.utils.logger import get_logger
 from app.utils.storage import user_audio_dir
@@ -28,12 +30,30 @@ logger = get_logger(__name__)
 _asa = ASAClient(base_url=SETTINGS.asa_url, timeout=SETTINGS.asa_timeout)
 
 
-def _create_audio_path(guid: UUID) -> tuple[UUID, Path]:
-    output_dir = user_audio_dir(guid)
-    os.makedirs(output_dir, mode=0o700, exist_ok=True)
-    audio_id = uuid4()
-    audio_path = output_dir / f"{audio_id}.wav"
-    return audio_id, audio_path
+async def _run_blocking[*Ts, T](func: Callable[[*Ts], T], *args: *Ts) -> T:
+    """Run `func` in the threadpool.
+
+    Waits for the thread even when cancelled, so cleanup never races with it.
+    """
+
+    task = asyncio.ensure_future(run_in_threadpool(func, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.wait([task])
+        raise
+
+
+def _save_recording(content: bytes, audio_path: Path) -> None:
+    """Write the upload to disk and reject it if the audio is unusable."""
+
+    audio_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    audio_path.write_bytes(content)
+    audio_path.chmod(0o600)
+
+    audio.validate_wav_structure(audio_path)
+    audio.validate_audio_duration(audio_path)
+    audio.validate_audio_contents(audio_path)
 
 
 def _discard_recording(audio_path: Path) -> None:
@@ -45,7 +65,25 @@ def _discard_recording(audio_path: Path) -> None:
         logger.error("Could not delete rejected recording %s: %s", audio_path, err)
 
 
-async def _score(content: bytes, data: SpeechAssessmentRequest) -> dict:
+def _store_assessment(data: AssessmentCreateInput) -> int:
+    """Insert the assessment row, or delete its recording if that fails.
+
+    One step, so a cancelled request cannot leave a row without its recording.
+    """
+
+    try:
+        assessment_id = create_assessment(data)
+        if not assessment_id:
+            raise sqlite3.DatabaseError(
+                "Failed to create assessment record in the database")
+    except Exception:
+        _discard_recording(data.audio_path)
+        raise
+
+    return assessment_id
+
+
+async def _score(content: bytes, data: SpeechAssessmentRequest) -> dict[str, Any]:
     """Send audio to the M-CASA inference service and map failures to AppError."""
 
     try:
@@ -56,7 +94,6 @@ async def _score(content: bytes, data: SpeechAssessmentRequest) -> dict:
         )
     except ASAError as err:
         if err.status == 404:
-            # The service refuses unmapped ids rather than scoring the wrong task.
             raise AppError(
                 status_code=400,
                 error_type=ErrorType.BAD_REQUEST,
@@ -65,8 +102,7 @@ async def _score(content: bytes, data: SpeechAssessmentRequest) -> dict:
 
         logger.error("ASA scoring failed for user %s: %s", data.guid, err)
 
-        # Three different situations hide behind one 503, and the client needs to
-        # word (and pace) its retry differently for each -- see docs/FRONTEND.md.
+        # The client words and paces its retry by `reason`; see docs/FRONTEND.md.
         if err.timed_out:
             reason, retry_after = "busy", 60
             message = "Speech scoring is busy. Please try again shortly."
@@ -75,8 +111,7 @@ async def _score(content: bytes, data: SpeechAssessmentRequest) -> dict:
             reason, retry_after = "starting_up", 30
             message = "Speech scoring is starting up. Please try again in a moment."
         else:
-            # Connection refused / DNS / a non-503 error: retrying will not help
-            # until someone fixes the scorer, so no Retry-After is promised.
+            # Retrying will not help until the scorer is fixed, so no Retry-After.
             reason, retry_after = "unreachable", None
             message = "Speech scoring is unavailable right now. Please try again later."
 
@@ -89,34 +124,16 @@ async def _score(content: bytes, data: SpeechAssessmentRequest) -> dict:
         ) from err
 
 
-# WHY NOTHING IS WITHHELD ON off_topic ANY MORE (changed in v1.3.0)
-#
-# v1.2.0 zeroed all five scores when the judge said `off_topic`, in the response and on the
-# row. That is reverted: the measured scores are now returned and stored for every verdict,
-# and `content.relevance` is the only thing that changes. The client already drives its
-# warning off the verdict, so the screen is unaffected.
-#
-# The reason is measured, not theoretical. On the production P100 the judge's verdict tracks
-# ANSWER LENGTH and ASR QUALITY rather than topic: the same on-topic content scores
-# p(bad)=0.59 at three words and 0.02 at twenty, and a real production answer about lending
-# money for food was called off_topic at 0.75 only because the ASR mangled "sata euroa" into
-# "sata ilva". Both are proxies for proficiency, so the zeroing landed hardest on the A1
-# learners the app exists for -- and it destroyed the evidence needed to catch the mistake,
-# since the model's real numbers for those recordings were not recoverable afterwards.
-#
-# With the scores kept, a wrongly flagged recording can be found later by comparing the
-# score against the flag, and a false positive costs a warning instead of a grade.
+# An off_topic verdict does not change the scores. v1.2.0 zeroed them, but the judge turned out
+# to track answer length and ASR quality more than topic. That hit A1 learners hardest, and
+# destroyed the scores needed to notice the mistake. See docs/API.md.
 
 
-def _apply_production_labels(result: dict) -> dict:
+def _apply_production_labels(result: dict[str, Any]) -> dict[str, Any]:
     """Re-derive every label from the numeric scores using the production banding.
 
-    The inference container labels its own output with the research convention (floor for
-    coarse, round to the nearest half step for fine, over the whole <A1..C2 scale). Those
-    labels are discarded here. Production reports four bands and only four -- see
-    app/utils/cefr.py for the rule and why it is tied to this model version.
-
-    The numbers are not touched; only the strings alongside them.
+    Replaces the inference container's labels, which use the research banding. See
+    app/utils/cefr.py.
     """
 
     proficiency = result["scores"]["proficiency"]
@@ -143,41 +160,31 @@ async def assess_speech_request(
         JSONResponse: 200 with generated scores and transcription result.
     """
 
-    auth.validate_user_access(data.guid)
+    await _run_blocking(auth.validate_user_access, data.guid)
     rate_limit.enforce_for_user(rate_limit.SPEECH_PER_USER, data.guid)
     content = await audio.validate_file_size(data.file)
     audio.validate_wav_headers(content)
 
-    audio_id, audio_path = _create_audio_path(data.guid)
+    audio_id = uuid4()
+    audio_path = user_audio_dir(data.guid) / f"{audio_id}.wav"
 
-    # Delete the recording on any failure before its assessment row exists, so rejected
-    # uploads don't pile up on disk unreferenced. Clients resend on retry.
+    # Rejected uploads must not pile up on disk. Clients resend on retry.
     try:
-        with open(audio_path, "wb") as f:
-            f.write(content)
-
-        os.chmod(audio_path, 0o600)
-        audio.validate_wav_structure(audio_path)
-        audio.validate_audio_duration(audio_path)
-        audio.validate_audio_contents(audio_path)
+        await _run_blocking(_save_recording, content, audio_path)
 
         result = await _score(content, data)
 
         relevance = result.get("content")
         if relevance:
-            # Recorded, never acted on: the verdict annotates the result, it does not
-            # change it. See the note above _apply_production_labels for why the zeroing
-            # was removed.
             logger.info("Content relevance for user %s: %s (%.2f)",
                         data.guid, relevance["relevance"], relevance["confidence"])
 
-        # Always last, so the labels can never disagree with the numbers they sit next to.
         result = _apply_production_labels(result)
 
         # keys match the DB columns, except range -> range_score
         scores = result["scores"]
 
-        assessment_id = create_assessment(AssessmentCreateInput(
+        assessment = AssessmentCreateInput(
             guid=data.guid,
             task_id=data.task_id,
             audio_id=audio_id,
@@ -190,25 +197,19 @@ async def assess_speech_request(
             range_score=scores["range"],
             content_relevance=relevance["relevance"] if relevance else None,
             content_confidence=relevance["confidence"] if relevance else None,
-        ))
-
-        # ? Enhance error handling?
-        if not assessment_id:
-            raise sqlite3.DatabaseError(
-                "Failed to create assessment record in the database")
+        )
     except BaseException:
-        # BaseException also covers a cancelled request (client disconnected).
+        # BaseException also covers a cancelled request.
         _discard_recording(audio_path)
         raise
+
+    assessment_id = await _run_blocking(_store_assessment, assessment)
 
     logger.info("Stored speech assessment %s for user %s",
                 assessment_id, data.guid)
 
     results = SpeechAssessmentResponse(
         assessment_id=assessment_id,
-        # Echo of the id that was actually scored, so the client can assert it matches
-        # what it sent -- a mis-wired task otherwise produces a plausible wrong score
-        # with no error anywhere.
         task_id=data.task_id,
         scores=SpeechAssessmentScores(
             accuracy=scores["accuracy"],
@@ -217,7 +218,6 @@ async def assess_speech_request(
             pronunciation=scores["pronunciation"],
             range=scores["range"],
         ),
-        # Always the real ASR output, including when the scores are withheld.
         transcript=result["transcript"],
         cefr_label=result["cefr_label"],
         cefr_label_fine=result["cefr_label_fine"],

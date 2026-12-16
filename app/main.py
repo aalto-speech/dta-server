@@ -1,5 +1,7 @@
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from time import monotonic
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, FastAPI, Form
 from fastapi.responses import JSONResponse, Response
@@ -16,12 +18,13 @@ from app.models.analytics import (
 )
 from app.models.errors import ErrorEnvelope, ValidationErrorEnvelope
 from app.models.events import EventBatchRequest
-from app.models.feedback import FeedbackRequest
+from app.models.feedback import FeedbackRequest, FeedbackResponse
 from app.models.onboarding import OnboardingRequest
 from app.models.speech_assessment import (
     SpeechAssessmentRequest,
     SpeechAssessmentResponse,
 )
+from app.models.status import PingResponse, StatusResponse
 from app.models.user_requests import DeleteUserRequest
 from app.models.users import SetUserCEFRLevelRequest, SetUserCEFRLevelResponse
 from app.services.admin_service import delete_user
@@ -41,7 +44,7 @@ APP_START_MONOTONIC = monotonic()
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Run startup/shutdown logic for the FastAPI app."""
 
     db_initialized = initialize_database()
@@ -53,13 +56,15 @@ async def lifespan(_: FastAPI):
     yield
 
 
-# Every error except 422 uses this envelope; 422 adds an `errors` array. Declared
-# once here and referenced per endpoint so generated clients can parse failures.
+# Every error uses this envelope; 422 adds an `errors` array.
 ERROR_RESPONSE = {"model": ErrorEnvelope}
 VALIDATION_RESPONSE = {"model": ValidationErrorEnvelope}
 
 
-# Set root_path to /api/v1 to ensure correct routing when behind a reverse proxy with a base path.
+# Handlers that touch SQLite or the disk are plain `def`: FastAPI runs those in a
+# threadpool, while blocking in an `async def` stalls every other request.
+
+# The reverse proxy serves the app under /api/v1.
 app = FastAPI(
     lifespan=lifespan,
     root_path="/api/v1",
@@ -67,8 +72,7 @@ app = FastAPI(
     # Per-IP safety net on every route but the docs; stricter limits are set per route.
     dependencies=[Depends(rate_limit.per_ip(rate_limit.GLOBAL_PER_IP))],
     title="DTA Server",
-    # The release version, baked into the image by CI. Clients feature-detect
-    # against /status's `version`, which serves the same value.
+    # Set by CI. /status serves the same value, for client feature detection.
     version=SETTINGS.server_version,
     responses={422: VALIDATION_RESPONSE, 429: ERROR_RESPONSE},
 )
@@ -76,35 +80,29 @@ register_error_handlers(app, logger)
 
 
 @app.get("/ping")
-async def ping() -> JSONResponse:
+async def ping() -> PingResponse:
     """Health-check endpoint.
 
     Returns:
-        JSONResponse: 200 with a static pong message.
+        PingResponse: 200 with a static pong message.
     """
 
-    return JSONResponse(content={"message": "Pong!"}, status_code=200)
+    return PingResponse(message="Pong!")
 
 
 @app.get("/status")
-async def status() -> JSONResponse:
+async def status() -> StatusResponse:
     """Application status endpoint with uptime.
 
     Returns:
-        JSONResponse: 200 with environment and process uptime in seconds.
+        StatusResponse: 200 with environment and process uptime in seconds.
     """
 
-    uptime_seconds = round(monotonic() - APP_START_MONOTONIC, 3)
-    return JSONResponse(
-        content={
-            "status": "ok",
-            "env": SETTINGS.env,
-            # The release (e.g. "1.2.0"), for client feature detection -- the
-            # same value as OpenAPI info.version. "0.0.0-dev" outside CI builds.
-            "version": SETTINGS.server_version,
-            "uptime_seconds": uptime_seconds,
-        },
-        status_code=200,
+    return StatusResponse(
+        status="ok",
+        env=SETTINGS.env,
+        version=SETTINGS.server_version,
+        uptime_seconds=round(monotonic() - APP_START_MONOTONIC, 3),
     )
 
 
@@ -112,14 +110,13 @@ async def status() -> JSONResponse:
     "/analytics/comparison",
     response_model=(ComparisonResponse | AssessmentUnavailable
                     | CohortSizeTooLow | NoRankAvailable),
-    responses={404: ERROR_RESPONSE},
+    responses={404: ERROR_RESPONSE, 503: ERROR_RESPONSE},
 )
-async def analytics_comparison(data: ComparisonRequest = Form()) -> JSONResponse:
+def analytics_comparison(data: Annotated[ComparisonRequest, Form()]) -> JSONResponse:
     """Return cohort comparison stats for the requesting user.
 
-    The three "not available yet" shapes are also HTTP 200. The contract clients
-    rely on: `status` is ALWAYS present on the unavailable shapes and NEVER present
-    on a successful comparison -- branch on that, not on sentinel values.
+    The "not available" responses are also HTTP 200. `status` is present on those and never on
+    a successful comparison, so branch on that.
 
     Args:
         data: Comparison request payload including user GUID and window options.
@@ -131,25 +128,18 @@ async def analytics_comparison(data: ComparisonRequest = Form()) -> JSONResponse
     return get_comparison(data)
 
 
-# POST /request/user was removed in v1.3.0. It carried a `type` field with `delete` and
-# `export` values; the app never exports user data and never will, and a route that accepts
-# the request is a route that can be built out. Deletion is DELETE /users below -- one
-# route, one credential, and an honest status code instead of a 202 whose body had to be
-# read to find out whether anything happened.
-
-
 @app.post(
     "/feedback",
     status_code=201,
-    responses={404: ERROR_RESPONSE, 409: ERROR_RESPONSE},
+    response_model=FeedbackResponse,
+    responses={404: ERROR_RESPONSE, 409: ERROR_RESPONSE, 503: ERROR_RESPONSE},
 )
-async def feedback(data: FeedbackRequest = Form()) -> JSONResponse:
+def feedback(data: Annotated[FeedbackRequest, Form()]) -> JSONResponse:
     """Submit assessment or experience feedback.
 
-    `assessment_id` is REQUIRED for the assessment-scoped types (`self_assessment`,
-    `result_accuracy`, `result_understanding`) and MUST BE OMITTED -- genuinely
-    absent, not 0 or null -- for the app-scoped types (`comparison_ui`,
-    `overall_experience`). Violations return 422.
+    `assessment_id` is required for `self_assessment`, `result_accuracy` and
+    `result_understanding`. It must be omitted, not 0 or null, for `comparison_ui` and
+    `overall_experience`. Violations return 422.
 
     Args:
         data: Feedback payload including classification, score, and optional comment.
@@ -173,6 +163,7 @@ events_router = APIRouter(route_class=GzipRequestRoute)
         202: {"description": "Batch received. Drop it from the buffer; send nothing again."},
         400: ERROR_RESPONSE, 404: ERROR_RESPONSE,
         409: ERROR_RESPONSE, 413: ERROR_RESPONSE, 415: ERROR_RESPONSE,
+        503: ERROR_RESPONSE,
     },
 )
 def events(data: EventBatchRequest) -> Response:
@@ -205,7 +196,7 @@ app.include_router(events_router)
     dependencies=[Depends(rate_limit.per_ip(rate_limit.SPEECH_PER_IP))],
 )
 async def assess_speech(
-    data: SpeechAssessmentRequest = Depends(SpeechAssessmentRequest.as_form)
+    data: Annotated[SpeechAssessmentRequest, Depends(SpeechAssessmentRequest.as_form)],
 ) -> JSONResponse:
     """Assess uploaded speech audio and return scores with transcript.
 
@@ -222,17 +213,16 @@ async def assess_speech(
 @app.post(
     "/onboarding",
     status_code=201,
-    responses={409: ERROR_RESPONSE},
+    response_class=Response,
+    responses={409: ERROR_RESPONSE, 503: ERROR_RESPONSE},
     dependencies=[Depends(rate_limit.per_ip(rate_limit.ONBOARDING_PER_IP))],
 )
-async def onboarding(data: OnboardingRequest = Form()) -> Response:
+def onboarding(data: Annotated[OnboardingRequest, Form()]) -> Response:
     """Create a new user from onboarding form data.
 
-    Only `guid`, `consent_accepted`, `consent_timestamp` and
-    `finnish_self_assessment` are required. Everything else is research metadata:
-    omitted or empty fields store null and never block account creation. Unknown
-    form fields are ignored, so a newer app can send questions this server does
-    not know yet.
+    Only `guid`, `consent_accepted`, `consent_timestamp` and `finnish_self_assessment` are
+    required. Other fields are stored as null when omitted or empty, and unknown fields are
+    ignored.
 
     Args:
         data: Onboarding payload containing profile and language background fields.
@@ -244,25 +234,20 @@ async def onboarding(data: OnboardingRequest = Form()) -> Response:
     return create_onboarding_user(data)
 
 
+# Not `PATCH /users`, where a client that mixes up the verb would erase the account.
 @app.patch(
     "/users/level",
     status_code=200,
     response_model=SetUserCEFRLevelResponse,
-    responses={404: ERROR_RESPONSE},
+    responses={404: ERROR_RESPONSE, 503: ERROR_RESPONSE},
 )
-async def set_user_level(
-    data: SetUserCEFRLevelRequest = Depends(SetUserCEFRLevelRequest.as_form)
+def set_user_level(
+    data: Annotated[SetUserCEFRLevelRequest, Depends(SetUserCEFRLevelRequest.as_form)],
 ) -> JSONResponse:
     """Move the CEFR level a user is working at, from the profile screen.
 
-    Its own path, deliberately not `PATCH /users`: `/users` erases the account, and on the
-    client every endpoint is a full URL in one config file. Two constants holding the same
-    string, told apart only by a verb chosen elsewhere, is a mistake waiting to happen in
-    the direction nobody wants.
-
-    The onboarding self-assessment is never changed by this route -- it records what the
-    learner believed at sign-up. Cohort ranking in /analytics/comparison follows the value
-    set here.
+    The onboarding self-assessment is not changed. Cohort ranking in /analytics/comparison
+    follows the new level.
 
     Args:
         data: Target level (not a direction) and the guid it applies to.
@@ -277,12 +262,11 @@ async def set_user_level(
 @app.delete(
     "/users",
     status_code=204,
-    responses={403: ERROR_RESPONSE, 500: ERROR_RESPONSE},
+    responses={403: ERROR_RESPONSE, 500: ERROR_RESPONSE, 503: ERROR_RESPONSE},
     dependencies=[Depends(rate_limit.per_ip(rate_limit.DELETE_PER_IP))],
 )
-async def delete_users(
-    data: DeleteUserRequest = Depends(
-        DeleteUserRequest.as_form)
+def delete_users(
+    data: Annotated[DeleteUserRequest, Depends(DeleteUserRequest.as_form)],
 ) -> Response:
     """Delete all persisted data for a user.
 

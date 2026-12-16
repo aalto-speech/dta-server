@@ -1,6 +1,5 @@
 # pylint: disable=redefined-outer-name
 
-import asyncio
 import sqlite3
 from datetime import datetime
 from uuid import UUID, uuid4
@@ -90,7 +89,7 @@ def test_onboarding_handler_calls_create_user(monkeypatch: pytest.MonkeyPatch):
         guid=data["guid"],
     )
 
-    response = asyncio.run(onboarding(request_model))
+    response = onboarding(request_model)
 
     assert response.status_code == 201
     assert called == {
@@ -283,7 +282,7 @@ def test_onboarding_endpoint_other_languages_string_conversion(
         guid=data["guid"],
     )
 
-    response = asyncio.run(onboarding(request_model))
+    response = onboarding(request_model)
 
     assert response.status_code == 201
     assert captured["other_languages"] == ["English", "Swedish"]
