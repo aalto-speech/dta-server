@@ -22,11 +22,8 @@ logger = get_logger(__name__)
 def delete_user(data: DeleteUserRequest) -> Response:
     """Delete all user data after validating admin access, and record that it happened.
 
-    A successful deletion leaves one row in `user_requests` holding the guid, the time and
-    the number of recordings removed, and nothing else about the person. That row is the
-    only thing that survives them. Data exported before the request was made still sits in
-    archive copies the server cannot reach, and this is what tells whoever holds those
-    copies which GUIDs in them may no longer be used.
+    The record in `user_requests` is all that survives. It tells holders of earlier exports
+    which GUIDs they may no longer use.
 
     Args:
         data: Delete payload containing target GUID and admin API key.
@@ -43,14 +40,8 @@ def delete_user(data: DeleteUserRequest) -> Response:
     try:
         auth.validate_delete_access(data.delete_key)
     except AppError:
-        # The guid is the point of this log line. A 403 is rejected before the guid is used
-        # anywhere else, so without it the one case where someone asked to be forgotten and
-        # was not is also the case that leaves no trace of who they were -- the client wipes
-        # its local copy either way, so the guid is gone from the device too.
-        #
-        # A wrong key is a misconfigured build, not a user action: it cannot be retried into
-        # success, and it fails for everyone at once. WARNING rather than INFO so it stands
-        # out if it ever starts happening.
+        # Log the guid: the client wipes its copy either way, so this is the only trace of whose
+        # deletion was refused.
         logger.warning(
             "DELETION REJECTED for guid=%s: the delete key did not match. This cannot "
             "succeed on retry -- check the client build's key against SERVER_DELETE_KEY.",
@@ -58,18 +49,13 @@ def delete_user(data: DeleteUserRequest) -> Response:
         )
         raise
 
-    # Recordings go first, deliberately. Deleting the row first and then failing on
-    # the files would leave audio nothing in the database points at any more --
-    # undiscoverable data for a user who asked to be forgotten. This order fails
-    # with the user still present, and a retry converges (both steps are idempotent).
+    # Recordings go first: if this fails, the user row remains and the deletion can be
+    # retried. The other order could leave recordings that nothing points at.
     try:
         removed = delete_user_audio(data.guid)
     except (OSError, ValueError) as err:
         logger.error("Failed to delete recordings for user %s: %s", data.guid, err)
-        # Also visible in the database, not only in the log. The user row still exists
-        # (recordings are deleted first), so an outstanding deletion stays discoverable by
-        # a maintainer even if nobody is reading logs that day. Inherited from the removed
-        # POST /request/user path, which is where this audit trail used to live.
+        # Also recorded in the database, in case nobody reads the log.
         try:
             create_user_request(CreateUserRequestInput(
                 guid=data.guid, type=RequestType.DELETE))
@@ -86,19 +72,8 @@ def delete_user(data: DeleteUserRequest) -> Response:
             message="Could not delete the user's recordings; no data was deleted.",
         ) from err
 
-    # The record of the deletion is written BEFORE the user row is removed, and failing to
-    # write it aborts the deletion.
-    #
-    # These are two transactions, so either can be the last thing that happens. Writing the
-    # record second would mean a crash in between leaves a user deleted with nothing saying
-    # so -- silent, permanent, and the exact failure this record exists to prevent, because
-    # the guid is gone from the database and from the learner's device at the same moment.
-    # Writing it first means a crash in between leaves a row claiming a deletion that has
-    # not finished. That is a wrong record rather than a missing one, but the user is still
-    # present, which makes it findable: export_server_data.sh reports any completed request
-    # whose guid is still in `users`, and re-running the deletion clears it. A retry writes
-    # a second row rather than updating the first -- two attempts really did happen, and
-    # readers of this table care which GUIDs appear in it, not how many times.
+    # Recorded before the user row is removed. A crash in between leaves a wrong record, which
+    # export_server_data.sh reports, rather than a deletion nobody can prove happened.
     try:
         request_id = create_user_request(CreateUserRequestInput(
             guid=data.guid,
@@ -120,9 +95,7 @@ def delete_user(data: DeleteUserRequest) -> Response:
         ) from err
 
     delete_user_data(DeleteUserDataInput(guid=data.guid))
-    # The request id is logged because it outlives everything else here. Once the row is
-    # gone the guid resolves to nothing, so the id is the only handle left for tying this
-    # line to the record in `user_requests`.
+    # The request id ties this line to `user_requests` once the guid is gone.
     logger.info(
         "Admin deleted all data for user: %s (%d recording(s) removed, user_requests.id=%s)",
         data.guid,
