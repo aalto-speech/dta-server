@@ -99,7 +99,8 @@ class OnboardingRequest(BaseModel):
     Attributes:
         app_version: Optional app version.
         age_group: The user's age group.
-        finnish_learning_duration: How long the user has been learning Finnish.
+        finnish_learning_duration: Deprecated: not collected since app 2.0.0, but still stored
+            when an older app sends it.
         finnish_self_assessment: The user's self-assessed CEFR level in Finnish.
         gender: The user's gender.
         moved_to_finland: Either a year or "before_2015".
@@ -122,7 +123,9 @@ class OnboardingRequest(BaseModel):
     app_version: str | None = Field(
         default=None, max_length=APP_VERSION_MAX_LENGTH)
     age_group: AgeGroup | None = None
-    finnish_learning_duration: LearningDuration | None = None
+    # Not `deprecated=True`, which would warn whenever the server itself reads the field.
+    finnish_learning_duration: LearningDuration | None = Field(
+        default=None, json_schema_extra={"deprecated": True})
     gender: Gender | None = None
     moved_to_finland: MovedToFinland | None = None
     native_languages: str | list[str] | None = None

@@ -418,3 +418,23 @@ def test_onboarding_model_bounds_languages_after_splitting_a_string():
 
     data["native_languages"] = "\n".join(["Finnish"] * LANGUAGES_MAX_COUNT)
     assert OnboardingRequest(**data).native_languages == ["Finnish"] * LANGUAGES_MAX_COUNT
+
+
+def test_learning_duration_is_deprecated_but_still_stored(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+):
+    """Older app versions still send it, so marking it deprecated must not drop the value."""
+
+    captured = {}
+    monkeypatch.setattr(
+        "app.services.onboarding_service.create_user",
+        lambda data: captured.update(duration=data.finnish_learning_duration),
+    )
+
+    response = client.post("/onboarding", data=_valid_onboarding_form_data())
+
+    assert response.status_code == 201
+    assert captured["duration"] == "months_6_9"
+
+    schema = client.get("/openapi.json").json()["components"]["schemas"]["OnboardingRequest"]
+    assert schema["properties"]["finnish_learning_duration"]["deprecated"] is True
