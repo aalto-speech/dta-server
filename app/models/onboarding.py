@@ -156,12 +156,12 @@ class OnboardingRequest(BaseModel):
                 f"{CONSENT_TIMESTAMP_EARLIEST.date().isoformat()} and not in the future.")
         return value
 
-    @field_validator("age_group", "finnish_learning_duration", "gender",
+    @field_validator("app_version", "age_group", "finnish_learning_duration", "gender",
                      "moved_to_finland", "background_form_completed",
                      "background_form_timestamp", mode="before")
     @classmethod
-    def empty_form_field_is_null(cls, value: object) -> object:
-        """Treat an empty form value as null, which form encodings cannot express."""
+    def empty_field_is_null(cls, value: object) -> object:
+        """Treat an empty string as null: research metadata must never block onboarding."""
 
         if isinstance(value, str) and value.strip() == "":
             return None

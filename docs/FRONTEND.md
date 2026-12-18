@@ -6,10 +6,11 @@ Servers report their version in `GET /status` (`version`) and in OpenAPI `info.v
 feature-detect against that instead of guessing (both were added in v1.2.0; on older
 servers the `version` key is simply absent).
 
-**Changed in v1.6.0** (security hardening), each explained at its endpoint below:
+**Changed in v1.6.0**, each explained at its endpoint below:
 
 | Change | Where |
 | --- | --- |
+| **Request bodies are JSON**; form fields still work but are deprecated. `/speech/assess` stays multipart | [Request format](#request-format) |
 | Any endpoint can return **429 `RATE_LIMITED`** with a `Retry-After` header | [Rate limits](#rate-limits) |
 | A user without consent now gets **404 `USER_NOT_FOUND`**, not 403 `USER_CONSENT_MISSING` | [Error format](#error-format) |
 | Onboarding with `consent_accepted=false`, or an impossible `consent_timestamp`, is a 422 | [`/onboarding`](#post-onboarding) |
@@ -43,8 +44,8 @@ scores — and those are where integrations actually go wrong.
 
 - Base URL: `https://<domain>/api/v1` — the `/api/v1` prefix is added by the reverse
   proxy; the app itself serves `/ping`, `/speech/assess`, etc.
-- **All request bodies are `multipart/form-data` or URL-encoded form fields, not JSON.**
-  This is the single most common integration mistake. Only responses are JSON.
+- Request and response bodies are JSON, except that `/speech/assess` takes
+  `multipart/form-data`. See [Request format](#request-format).
 - There is no login and no session. Every request identifies the user by a `guid` your
   app generates once (a UUID v4) and stores locally. Treat it as the user's identity:
   if it is lost, their history is unreachable.
@@ -55,6 +56,18 @@ scores — and those are where integrations actually go wrong.
   such as a 502 while the server restarts, are `HTTP_ERROR`. Both use the envelope below.
 - An unknown path (404), a wrong method (405) and a malformed multipart body (400) are also
   `HTTP_ERROR`. Before v1.6.0 these three sent `detail` as a plain string.
+
+### Request format
+
+Since v1.6.0, send JSON with `Content-Type: application/json` to every endpoint with a body
+except `/speech/assess`, which uploads a file and stays `multipart/form-data`.
+
+- **Servers older than v1.6.0 reject JSON** with a 422, except on `/events`. An app that may
+  meet one must check `/status` `version` and send form fields there.
+- **Form fields are deprecated.** They still work, as `multipart/form-data` or URL-encoded,
+  so that installed apps keep working, but support will be removed in a later release.
+- Send real booleans, numbers and arrays. For "no value", send `null` or omit the field.
+  An empty string is not a substitute: `"assessment_id": ""` is a 422.
 
 ### Error format
 
@@ -168,9 +181,9 @@ life of the study without breaking account creation:
 | --- | --- | --- |
 | `gender` | enum | `woman`, `man`, `other`, `prefer_not_to_answer` |
 | `age_group` | enum | `age_18_28`, `age_29_39`, `age_40_50`, `age_51_61`, `age_62_plus` |
-| `native_languages` | string or repeated field | Free text (e.g. `Vietnamese`); newline-separated also accepted. At most 20 entries of 256 characters each |
-| `other_languages` | string or repeated field | Free text; may be empty. At most 20 entries of 256 characters each |
-| `moved_to_finland` | string | A 4-digit year ≥ 2015, or `before_2015`. No longer collected by the app since 2.0.0; historical rows keep their values |
+| `native_languages` | array of strings, or string | Free text (e.g. `Vietnamese`); newline-separated also accepted. At most 20 entries of 256 characters each |
+| `other_languages` | array of strings, or string | Free text; may be empty. At most 20 entries of 256 characters each |
+| `moved_to_finland` | int or string | A 4-digit year ≥ 2015, or `before_2015`. No longer collected by the app since 2.0.0; historical rows keep their values |
 | `finnish_learning_duration` | enum | **Deprecated**, do not send. `months_0_3` … `years_10_plus`. Not collected since app 2.0.0; still stored if an older app sends it |
 | `background_form_completed` | bool | |
 | `background_form_timestamp` | ISO 8601 datetime | |
@@ -183,12 +196,13 @@ still a 422 — the tiering forgives absence, not garbage, and so is free text p
 limits above. There is deliberately no
 server-side defaulting (a fabricated `A1` would corrupt the cohort for everyone else).
 
-`native_languages` and `other_languages` accept either one value or the field repeated
-once per language (verified against the running server).
+`native_languages` and `other_languages` accept an array or a single string. In a form,
+repeat the field once per language instead of sending an array.
 
 **Both are stored as a JSON array of strings, and free text is fine.** One value
 (`"English and a little Swedish"`) is stored as a one-element array; a newline-separated
-value is split into several; empty or omitted stores **null**, not `[]`. So a client that
+value is split into several (before v1.6.0 it was stored as one); empty or omitted stores
+**null**, not `[]`. So a client that
 switches these fields from checkboxes to a free-text box needs no server change — the
 column simply starts holding sentences instead of enum-ish words. Nothing on the server
 parses their contents; whoever analyses the column later should expect free text.
@@ -498,7 +512,7 @@ On older servers `reason` is absent — treat that as `starting_up` (the old adv
 | `guid` | UUID | |
 | `feedback_classification` | enum | `self_assessment`, `result_accuracy`, `result_understanding`, `comparison_ui`, `overall_experience` |
 | `reaction_value` | int | **1–5** (emoji sentiment — do not confuse with the 0–6 CEFR scale) |
-| `assessment_id` | int | **Required** for `self_assessment`, `result_accuracy`, `result_understanding`; **must be genuinely absent** — not 0, not null — for `comparison_ui` and `overall_experience` |
+| `assessment_id` | int | **Required** for `self_assessment`, `result_accuracy`, `result_understanding`; **must be omitted or null**, not 0, for `comparison_ui` and `overall_experience` |
 | `comment` | string, optional | ≤ 500 characters |
 
 Returns **201**. The pairing rule is deliberate, stable, and **enforced in both
@@ -546,7 +560,7 @@ Where the user stands against others at the same self-reported CEFR level.
 | Field | Type | Notes |
 | --- | --- | --- |
 | `guid` | UUID | |
-| `days` | int, optional | Window: `14`, `30`, `90`, `180`, `365`, `730`, `1460`. Omit (or send empty) for all-time |
+| `days` | int, optional | Window: `14`, `30`, `90`, `180`, `365`, `730`, `1460`. Omit (or send null) for all-time |
 
 > [!NOTE]
 > `days` requires **v1.2.0 or newer**. On v1.1.2 and earlier every value was rejected
@@ -633,7 +647,7 @@ at from now on.
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `guid` | UUID | form field |
+| `guid` | UUID | |
 | `cefr_level` | enum | `A1`, `A2`, `B1`, `B2`, `C1_plus` — the **target**, never a direction |
 
 Returns **200** `{"guid": "...", "cefr_level": "A2"}` — the level as stored. **404**
@@ -662,7 +676,7 @@ stays visible and retryable.
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `guid` | UUID | form field (yes, a body on DELETE — `UnityWebRequest.Delete` sends none, so build the request by hand) |
+| `guid` | UUID | in the JSON body (yes, a body on DELETE — `UnityWebRequest.Delete` sends none, so build the request by hand) |
 | `X-Delete-Key` | header | must equal the server's `SERVER_DELETE_KEY` |
 
 | Status | Meaning | What to tell the user |
@@ -693,10 +707,16 @@ v1.3.0.
 
 ## Practical notes for Unity / C#
 
-- Use `UnityWebRequest.Post` with a `List<IMultipartFormSection>`;
-  `MultipartFormFileSection(name, bytes, fileName, "audio/wav")` for the recording. Do
-  **not** set `Content-Type` manually — the boundary must match.
-- Send booleans as `"true"` / `"false"` and timestamps as ISO 8601 with `Z`.
+- For JSON, use `UnityWebRequest.Post(url, json, "application/json")`. `PATCH` and `DELETE`
+  have no such helper: build a `UnityWebRequest(url, method)` with an `UploadHandlerRaw`
+  holding the UTF-8 bytes, a `DownloadHandlerBuffer`, and the `Content-Type` header.
+- `JsonUtility` cannot write `null`: it turns a null string into `""` and has no nullable
+  numbers, so an unset `assessment_id` becomes 0, which is a 422. Use Newtonsoft Json.NET
+  (`com.unity.nuget.newtonsoft-json`) for these bodies.
+- For the recording, use `UnityWebRequest.Post` with a `List<IMultipartFormSection>` and
+  `MultipartFormFileSection(name, bytes, fileName, "audio/wav")`. Do **not** set
+  `Content-Type` manually there — the boundary must match.
+- Send timestamps as ISO 8601 with `Z`.
 - Set `UnityWebRequest.timeout = 60` or more for `/speech/assess`; the default is often
   too short for a 90 s recording on mobile data.
 - Microphone capture: record 16 kHz mono and write a plain PCM WAV header. Unity's
@@ -720,12 +740,15 @@ A quick end-to-end check from a terminal:
 ```bash
 GUID=$(uuidgen); NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ); BASE=https://<domain>/api/v1
 
-curl -X POST $BASE/onboarding \
-  -F "guid=$GUID" -F "app_version=dev" -F "gender=prefer_not_to_answer" \
-  -F "age_group=age_29_39" -F "native_languages=English" -F "other_languages=" \
-  -F "moved_to_finland=2020" \
-  -F "finnish_self_assessment=A2" -F "background_form_completed=true" \
-  -F "background_form_timestamp=$NOW" -F "consent_accepted=true" -F "consent_timestamp=$NOW"
+curl -X POST $BASE/onboarding --json @- <<EOF
+{
+  "guid": "$GUID", "app_version": "dev", "gender": "prefer_not_to_answer",
+  "age_group": "age_29_39", "native_languages": ["English"], "other_languages": null,
+  "moved_to_finland": 2020, "finnish_self_assessment": "A2",
+  "background_form_completed": true, "background_form_timestamp": "$NOW",
+  "consent_accepted": true, "consent_timestamp": "$NOW"
+}
+EOF
 
 curl -X POST $BASE/speech/assess \
   -F "file=@recording.wav;type=audio/wav" -F "guid=$GUID" -F "task_id=2"
