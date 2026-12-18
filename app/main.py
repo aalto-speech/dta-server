@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from time import monotonic
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, FastAPI, Form
+from fastapi import APIRouter, Depends, FastAPI
 from fastapi.responses import JSONResponse, Response
 
 from app.config import SETTINGS, api_docs_urls
@@ -35,6 +35,7 @@ from app.services.onboarding_service import create_onboarding_user
 from app.services.speech_assessment_service import assess_speech_request
 from app.services.user_service import update_user_cefr_level
 from app.utils import rate_limit
+from app.utils.form_request import FormCompatRoute
 from app.utils.gzip_request import GzipRequestRoute
 from app.utils.logger import configure_app_logging, get_logger
 
@@ -78,6 +79,11 @@ app = FastAPI(
 )
 register_error_handlers(app, logger)
 
+# Own routers, since @app.post cannot set a route class.
+# JSON endpoints that still accept form bodies, for apps installed before v1.6.0.
+json_router = APIRouter(route_class=FormCompatRoute)
+events_router = APIRouter(route_class=GzipRequestRoute)
+
 
 @app.get("/ping")
 async def ping() -> PingResponse:
@@ -106,13 +112,13 @@ async def status() -> StatusResponse:
     )
 
 
-@app.post(
+@json_router.post(
     "/analytics/comparison",
     response_model=(ComparisonResponse | AssessmentUnavailable
                     | CohortSizeTooLow | NoRankAvailable),
     responses={404: ERROR_RESPONSE, 503: ERROR_RESPONSE},
 )
-def analytics_comparison(data: Annotated[ComparisonRequest, Form()]) -> JSONResponse:
+def analytics_comparison(data: ComparisonRequest) -> JSONResponse:
     """Return cohort comparison stats for the requesting user.
 
     The "not available" responses are also HTTP 200. `status` is present on those and never on
@@ -128,17 +134,17 @@ def analytics_comparison(data: Annotated[ComparisonRequest, Form()]) -> JSONResp
     return get_comparison(data)
 
 
-@app.post(
+@json_router.post(
     "/feedback",
     status_code=201,
     response_model=FeedbackResponse,
     responses={404: ERROR_RESPONSE, 409: ERROR_RESPONSE, 503: ERROR_RESPONSE},
 )
-def feedback(data: Annotated[FeedbackRequest, Form()]) -> JSONResponse:
+def feedback(data: FeedbackRequest) -> JSONResponse:
     """Submit assessment or experience feedback.
 
     `assessment_id` is required for `self_assessment`, `result_accuracy` and
-    `result_understanding`. It must be omitted, not 0 or null, for `comparison_ui` and
+    `result_understanding`. It must be omitted or null, not 0, for `comparison_ui` and
     `overall_experience`. Violations return 422.
 
     Args:
@@ -149,10 +155,6 @@ def feedback(data: Annotated[FeedbackRequest, Form()]) -> JSONResponse:
     """
 
     return record_feedback(data)
-
-
-# Own router so the route can use GzipRequestRoute, since @app.post cannot set a route class.
-events_router = APIRouter(route_class=GzipRequestRoute)
 
 
 @events_router.post(
@@ -183,9 +185,6 @@ def events(data: EventBatchRequest) -> Response:
     return record_events(data)
 
 
-app.include_router(events_router)
-
-
 @app.post(
     "/speech/assess",
     response_model=SpeechAssessmentResponse,
@@ -210,15 +209,15 @@ async def assess_speech(
     return await assess_speech_request(data)
 
 
-@app.post(
+@json_router.post(
     "/onboarding",
     status_code=201,
     response_class=Response,
     responses={409: ERROR_RESPONSE, 503: ERROR_RESPONSE},
     dependencies=[Depends(rate_limit.per_ip(rate_limit.ONBOARDING_PER_IP))],
 )
-def onboarding(data: Annotated[OnboardingRequest, Form()]) -> Response:
-    """Create a new user from onboarding form data.
+def onboarding(data: OnboardingRequest) -> Response:
+    """Create a new user from the onboarding answers.
 
     Only `guid`, `consent_accepted`, `consent_timestamp` and `finnish_self_assessment` are
     required. Other fields are stored as null when omitted or empty, and unknown fields are
@@ -235,15 +234,13 @@ def onboarding(data: Annotated[OnboardingRequest, Form()]) -> Response:
 
 
 # Not `PATCH /users`, where a client that mixes up the verb would erase the account.
-@app.patch(
+@json_router.patch(
     "/users/level",
     status_code=200,
     response_model=SetUserCEFRLevelResponse,
     responses={404: ERROR_RESPONSE, 503: ERROR_RESPONSE},
 )
-def set_user_level(
-    data: Annotated[SetUserCEFRLevelRequest, Depends(SetUserCEFRLevelRequest.as_form)],
-) -> JSONResponse:
+def set_user_level(data: SetUserCEFRLevelRequest) -> JSONResponse:
     """Move the CEFR level a user is working at, from the profile screen.
 
     The onboarding self-assessment is not changed. Cohort ranking in /analytics/comparison
@@ -259,14 +256,14 @@ def set_user_level(
     return update_user_cefr_level(data)
 
 
-@app.delete(
+@json_router.delete(
     "/users",
     status_code=204,
     responses={403: ERROR_RESPONSE, 500: ERROR_RESPONSE, 503: ERROR_RESPONSE},
     dependencies=[Depends(rate_limit.per_ip(rate_limit.DELETE_PER_IP))],
 )
 def delete_users(
-    data: Annotated[DeleteUserRequest, Depends(DeleteUserRequest.as_form)],
+    data: Annotated[DeleteUserRequest, Depends(DeleteUserRequest.from_request)],
 ) -> Response:
     """Delete all persisted data for a user.
 
@@ -278,3 +275,7 @@ def delete_users(
     """
 
     return delete_user(data)
+
+
+app.include_router(json_router)
+app.include_router(events_router)

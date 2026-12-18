@@ -33,8 +33,8 @@ class ComparisonRequest(BaseModel):
 
     @field_validator("days", mode="before")
     @classmethod
-    def coerce_days_from_form(cls, value: object) -> object:
-        """Convert the form string: a number to int, empty or "null" to all-time."""
+    def coerce_days(cls, value: object) -> object:
+        """Convert a string: a number to int, empty or "null" to all-time."""
 
         if not isinstance(value, str):
             return value

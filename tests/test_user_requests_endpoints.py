@@ -39,8 +39,7 @@ def test_request_user_route_is_gone(client: TestClient):
         "/request/user", data={"guid": str(uuid4()), "type": "delete"})
 
     assert response.status_code == 404
-    assert not any(getattr(route, "path", None) == "/request/user"
-                   for route in app.routes)
+    assert "/request/user" not in app.openapi()["paths"]
 
 
 def _record_nothing(recorded: dict):
