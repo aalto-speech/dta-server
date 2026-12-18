@@ -7,20 +7,14 @@ from app.error_handlers import AppError, ErrorType
 from app.models.onboarding import CreateUserInput, OnboardingRequest
 from app.utils.logger import get_logger
 
-
 logger = get_logger(__name__)
 
 
 def create_onboarding_user(data: OnboardingRequest) -> Response:
     """Create a user from onboarding data.
 
-    A 409 from this endpoint means the guid is taken and nothing else. `users` has exactly
-    one uniqueness constraint -- `guid TEXT PRIMARY KEY` -- and every other integrity rule
-    on the table is a CHECK over an enum that Pydantic rejects as 422 before SQL sees it.
-    The client mints a fresh guid and retries on 409, so it matters that the advice can
-    actually work: a constraint failure unrelated to the guid would send it round three
-    times for a reason regenerating cannot fix. If a second unique constraint is ever added
-    to `users`, this handler must narrow with it.
+    A 409 always means the guid is taken, so the client can retry with a new one. `guid` is
+    the only unique column in `users`; if another is added, this must tell them apart.
 
     Args:
         data: Onboarding payload containing profile and language background fields.
@@ -47,9 +41,7 @@ def create_onboarding_user(data: OnboardingRequest) -> Response:
             guid=data.guid,
         ))
     except sqlite3.IntegrityError as err:
-        # Logged at info, not error: a v4 collision is not credible, so in practice this is
-        # a retried onboarding or a duplicated request -- normal client behaviour, and the
-        # guid is what tells the two apart when someone reads the logs.
+        # Info, not error: in practice this is a retried or duplicated request.
         logger.info("Onboarding rejected: guid %s is already registered", data.guid)
         raise AppError(
             status_code=409,

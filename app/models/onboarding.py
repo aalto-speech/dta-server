@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Literal
 from uuid import UUID
@@ -56,7 +56,7 @@ MovedToFinland = Literal["before_2015"] | str | int
 
 # Plausible consent_timestamp range: not before the app existed, at most a day ahead
 # (naive timestamps are read as UTC, and devices can be up to UTC+14).
-CONSENT_TIMESTAMP_EARLIEST = datetime(2025, 1, 1, tzinfo=timezone.utc)
+CONSENT_TIMESTAMP_EARLIEST = datetime(2025, 1, 1, tzinfo=UTC)
 CONSENT_TIMESTAMP_MAX_AHEAD = timedelta(days=1)
 
 # Free-text bounds, so one request cannot store megabytes. app_version matches POST /events.
@@ -81,12 +81,11 @@ def normalize_moved_to_finland(value: MovedToFinland | None) -> MovedToFinland |
             raise ValueError(
                 "year must be an integer or 'before_2015'") from exc
 
-    # Treat any year before 2015 as "before_2015"
     if value < 2015:
         return "before_2015"
 
-    # Checking an edge case if the server's clock is configured wrong
-    max_year = max(datetime.now().year, 2100)
+    # At least 2100, in case the server's clock is wrong
+    max_year = max(datetime.now(UTC).year, 2100)
 
     if value > max_year:
         raise ValueError(f"year must be less than or equal to {max_year}")
@@ -100,7 +99,8 @@ class OnboardingRequest(BaseModel):
     Attributes:
         app_version: Optional app version.
         age_group: The user's age group.
-        finnish_learning_duration: How long the user has been learning Finnish.
+        finnish_learning_duration: Deprecated: not collected since app 2.0.0, but still stored
+            when an older app sends it.
         finnish_self_assessment: The user's self-assessed CEFR level in Finnish.
         gender: The user's gender.
         moved_to_finland: Either a year or "before_2015".
@@ -113,11 +113,8 @@ class OnboardingRequest(BaseModel):
         guid: The user's GUID.
     """
 
-    # Two tiers (docs/FRONTEND.md "Onboarding"). Required: guid, consent and the CEFR
-    # self-assessment -- without them there is no user, no lawful basis, or no cohort
-    # for /analytics/comparison. Everything else is research metadata: the background
-    # form changes over the life of the study, and a dropped demographic question must
-    # never be able to stop an account from being created. Missing metadata stores NULL.
+    # Only these four are required. The rest is research metadata, which must never block
+    # account creation. See "Onboarding" in docs/FRONTEND.md.
     guid: UUID
     consent_accepted: bool
     consent_timestamp: datetime
@@ -126,7 +123,9 @@ class OnboardingRequest(BaseModel):
     app_version: str | None = Field(
         default=None, max_length=APP_VERSION_MAX_LENGTH)
     age_group: AgeGroup | None = None
-    finnish_learning_duration: LearningDuration | None = None
+    # Not `deprecated=True`, which would warn whenever the server itself reads the field.
+    finnish_learning_duration: LearningDuration | None = Field(
+        default=None, json_schema_extra={"deprecated": True})
     gender: Gender | None = None
     moved_to_finland: MovedToFinland | None = None
     native_languages: str | list[str] | None = None
@@ -149,8 +148,8 @@ class OnboardingRequest(BaseModel):
     def consent_timestamp_must_be_plausible(cls, value: datetime) -> datetime:
         """Reject consent times before the app existed or more than a day ahead."""
 
-        aware = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-        latest = datetime.now(timezone.utc) + CONSENT_TIMESTAMP_MAX_AHEAD
+        aware = value if value.tzinfo else value.replace(tzinfo=UTC)
+        latest = datetime.now(UTC) + CONSENT_TIMESTAMP_MAX_AHEAD
         if not CONSENT_TIMESTAMP_EARLIEST <= aware <= latest:
             raise ValueError(
                 "consent_timestamp must be the time consent was given: not before "
@@ -162,12 +161,7 @@ class OnboardingRequest(BaseModel):
                      "background_form_timestamp", mode="before")
     @classmethod
     def empty_form_field_is_null(cls, value: object) -> object:
-        """Treat an empty form value as 'not collected'.
-
-        Form encodings cannot express null: a client that renders a question but gets
-        no answer sends `field=`. Without this, that empty string fails the enum and
-        the whole onboarding 422s -- exactly the failure tiering exists to prevent.
-        """
+        """Treat an empty form value as null, which form encodings cannot express."""
 
         if isinstance(value, str) and value.strip() == "":
             return None

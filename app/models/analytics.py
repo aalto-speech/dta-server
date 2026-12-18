@@ -34,13 +34,7 @@ class ComparisonRequest(BaseModel):
     @field_validator("days", mode="before")
     @classmethod
     def coerce_days_from_form(cls, value: object) -> object:
-        """Accept the string a form-encoded client actually sends.
-
-        Every endpoint takes form data, and form values arrive as strings. The other
-        enums in the app are StrEnum so they coerce for free; DayWindow's members are
-        ints, and pydantic will not turn "30" into 30 on its own -- which made every
-        `days` value fail validation, leaving all-time the only reachable window.
-        """
+        """Convert the form string: a number to int, empty or "null" to all-time."""
 
         if not isinstance(value, str):
             return value
@@ -52,8 +46,7 @@ class ComparisonRequest(BaseModel):
         try:
             return int(text)
         except ValueError:
-            # Not a number: hand it back so the enum raises the informative error
-            # listing the valid windows.
+            # Left for the enum to reject, with an error listing the valid windows.
             return value
 
 
@@ -116,9 +109,8 @@ class GetCohortStatsInput(BaseModel):
 class ComparisonResponse(BaseModel):
     """Comparison response payload.
 
-    `percentile` and `rank` are the raw values, kept for research and debugging. Clients
-    display `display` and nothing else -- see app/utils/ranking.py for why the ladders
-    live on the server.
+    `percentile` and `rank` are raw values for research. Clients show only `display`; see
+    app/utils/ranking.py.
 
     Attributes:
         cefr_level: CEFR level label for the user's cohort.

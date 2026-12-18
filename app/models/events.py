@@ -300,8 +300,7 @@ _EVENT_SCHEMAS = tuple(
         model.__name__.removesuffix("Properties") + "Event",
         __base__=_EventFields,
         __doc__=f"The `{name.value}` event.",
-        # A Literal built from a variable is not a static type form, so type checkers
-        # match no create_model overload without the cast. Pydantic reads it fine.
+        # The cast only satisfies type checkers.
         name=(cast(Any, Literal[name.value]), ...),
         properties=(model, ...),
     )

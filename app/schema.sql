@@ -1,11 +1,6 @@
--- Two tiers of user fields (see docs/FRONTEND.md "Onboarding"):
---   Required:  guid, consent_accepted, consent_timestamp, cefr_level. Without these
---              there is no user, no lawful basis, or no cohort for analytics.
---   Metadata:  everything else. Research questions come and go over the life of the
---              study, so a dropped question must never block account creation --
---              these columns are nullable and NULL simply means "not collected".
---              (moved_to_finland and finnish_learning_duration were dropped from the
---              app's background form in 2026-08; historical rows keep their values.)
+-- guid, consent_accepted, consent_timestamp and cefr_level are required. The other columns are
+-- research metadata and nullable, so a dropped question never blocks account creation. NULL
+-- means "not collected". See docs/FRONTEND.md "Onboarding".
 CREATE TABLE
   IF NOT EXISTS users (
     guid TEXT PRIMARY KEY, -- pseudonymous user ID (GUID)
@@ -69,19 +64,11 @@ CREATE TABLE
         'years_10_plus'
       )
     ),
-    -- The ONBOARDING SELF-ASSESSMENT. Written once, at sign-up, and never updated by any
-    -- code path. It is the only record of what a learner believed about their own Finnish
-    -- before the app told them anything, which makes it the evidence for the one question
-    -- nobody can ask twice: how well do people judge themselves? Overwriting it to track
-    -- the profile screen's Advance/Revert buttons would destroy that silently -- so those
-    -- buttons write current_cefr_level below instead.
+    -- The onboarding self-assessment. Never updated: it is the only record of how learners
+    -- judge themselves before using the app.
     cefr_level TEXT NOT NULL CHECK (cefr_level IN ('A1', 'A2', 'B1', 'B2', 'C1_plus')),
-    -- The level the learner is CURRENTLY working at, moved by PATCH /users/level from the
-    -- profile screen. NULL means they have never touched the buttons, so every read is
-    -- COALESCE(current_cefr_level, cefr_level) -- a new column on an existing database
-    -- starts NULL, and that is exactly "unchanged". Cohort ranking follows this value: the
-    -- profile screen promises "your rank among other B1 learners", so a learner who moved
-    -- themselves to B1 expects to be measured against B1.
+    -- The level the learner works at now, set by PATCH /users/level. NULL means never moved, so
+    -- read COALESCE(current_cefr_level, cefr_level). Cohort ranking follows this value.
     current_cefr_level TEXT CHECK (
       current_cefr_level IS NULL
       OR current_cefr_level IN ('A1', 'A2', 'B1', 'B2', 'C1_plus')
@@ -118,9 +105,8 @@ CREATE TABLE
       range_score IS NULL
       OR (range_score BETWEEN 0 AND 6)
     ),
-    -- Topical relevance of the transcript to the task, from the inference container's
-    -- content judge. NULL means the check did not run (scored before it existed, disabled,
-    -- or it failed open) -- analysis must read NULL as unknown, NOT as on_topic.
+    -- Topical relevance of the transcript to the task. NULL means the check did not run, not
+    -- on_topic.
     content_relevance TEXT CHECK (
       content_relevance IS NULL
       OR (
@@ -153,28 +139,14 @@ CREATE TABLE
     comment TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     -- When the learner last changed this answer. Equal to created_at until they do.
-    -- Both are kept because they answer different questions: created_at is when the
-    -- question was first answered, updated_at is when they settled on it.
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (guid) REFERENCES users (guid) ON DELETE CASCADE,
     FOREIGN KEY (assessment_id) REFERENCES assessments (id) ON DELETE CASCADE
   );
 
--- The record of every data request, including the ones already carried out.
---
--- Deliberately NO foreign key to users, unlike every other table here. This one has to
--- outlive the row it points at: a completed deletion removes the user, and a cascade would
--- take the only proof the deletion ever happened with it. That proof is the point -- data
--- exported before the request was made lives on in archive copies the server cannot reach,
--- and this table is what says which GUIDs in those copies may no longer be used.
---
--- The cost of the missing FK is that nothing stops a row naming a GUID that was never a
--- user. That is the right trade: an unmatched row here is a typo, while a missing one is a
--- deletion nobody can prove happened.
---
--- `guid` is kept alone, without a single other column copied from the user. A bare
--- pseudonymous identifier plus a timestamp is what propagating an erasure downstream
--- requires, and it is deliberately the whole of what is retained.
+-- The record of every data request. Deliberately no foreign key to users: the row must outlive
+-- a deleted user, to prove the deletion and to say which GUIDs in earlier exports may no longer
+-- be used. Holds nothing else about the user.
 CREATE TABLE
   IF NOT EXISTS user_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT, -- request_id
@@ -188,18 +160,13 @@ CREATE TABLE
     admin_notes TEXT -- optional notes from admin
   );
 
--- Append-only trail of every level a user has been at, including the one they started
--- from. The profile buttons are gated client-side only and Revert is deliberately not
--- gated at all, so nothing stops a learner stepping repeatedly -- if the movement matters
--- to the analysis, this table is the record, not the client's restraint.
+-- Append-only trail of every level a user has been at, including the first.
 CREATE TABLE
   IF NOT EXISTS user_cefr_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     guid TEXT NOT NULL,
     cefr_level TEXT NOT NULL CHECK (cefr_level IN ('A1', 'A2', 'B1', 'B2', 'C1_plus')),
-    -- 'self_report' is the learner choosing their own level: at onboarding, and again on
-    -- every Advance/Revert. 'model' is reserved for a future automatic placement; nothing
-    -- writes it today.
+    -- 'self_report' is the learner's own choice. 'model' is reserved; nothing writes it.
     source TEXT NOT NULL CHECK (source IN ('self_report', 'model')),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (guid) REFERENCES users (guid) ON DELETE CASCADE
@@ -291,7 +258,6 @@ FROM
 WHERE
   active = 1;
 
--- Indexes to optimize queries by guid and created_at for assessments and feedback tables
 CREATE INDEX IF NOT EXISTS idx_assessments_guid_created_at ON assessments (guid, created_at);
 
 CREATE INDEX IF NOT EXISTS idx_assessments_task_id ON assessments (task_id);
@@ -302,14 +268,8 @@ CREATE INDEX IF NOT EXISTS idx_feedback_assessment_id ON feedback (assessment_id
 
 CREATE INDEX IF NOT EXISTS idx_feedback_type_guid_created_at ON feedback (type, guid, created_at);
 
--- One learner answering one question about one recording is ONE row, however many times
--- they change their mind. The 2.0.0 client posts each answer as it is given (emoji on tap,
--- comment on leaving the box), so repeat posts are the normal case, not an anomaly -- see
--- create_feedback() in app/db.py, which upserts onto this index.
---
--- SQLite treats NULLs as distinct in a unique index, so this constrains only the three
--- assessment-scoped types. `comparison_ui` and `overall_experience` carry no assessment_id
--- and are deliberately left un-deduplicated: they are sent once, on a button.
+-- One row per learner, question and recording: create_feedback() in app/db.py upserts onto
+-- this. NULLs are distinct here, so feedback without an assessment_id is not deduplicated.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_feedback_one_answer_per_question ON feedback (guid, assessment_id, type);
 
 CREATE INDEX IF NOT EXISTS idx_user_cefr_history_guid_created_at_id ON user_cefr_history (guid, created_at DESC, id DESC);

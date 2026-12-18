@@ -5,11 +5,11 @@ from app.error_handlers import AppError, ErrorType
 from app.models.feedback import (
     CreateFeedbackInput,
     FeedbackRequest,
+    FeedbackResponse,
 )
 from app.utils import rate_limit
 from app.utils.logger import get_logger
 from app.validators import auth
-
 
 logger = get_logger(__name__)
 
@@ -51,4 +51,7 @@ def record_feedback(data: FeedbackRequest) -> JSONResponse:
 
     logger.info("Stored feedback for user %s", data.guid)
 
-    return JSONResponse(content={"status": "feedback recorded"}, status_code=201)
+    return JSONResponse(
+        content=FeedbackResponse(status="feedback recorded").model_dump(),
+        status_code=201,
+    )

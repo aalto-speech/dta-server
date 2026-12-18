@@ -1,8 +1,11 @@
 # pylint: disable=redefined-outer-name
 
+import asyncio
 import io
 import os
+import threading
 import wave
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -12,9 +15,9 @@ from pydantic import ValidationError
 from app.error_handlers import AppError, ErrorType
 from app.main import app
 from app.models.speech_assessment import SpeechAssessmentRequest, SpeechAssessmentScores
+from app.services.speech_assessment_service import assess_speech_request
 from app.utils.asa_client import ASAError
 from app.validators import audio
-
 
 # Captured at import: the happy-path stubs patch these on the shared module object.
 _REAL_VALIDATE_AUDIO_DURATION = audio.validate_audio_duration
@@ -757,11 +760,6 @@ def test_recording_is_deleted_when_the_request_is_cancelled(
 ):
     """A client that disconnects mid-scoring cancels the task; the file must still go."""
 
-    import asyncio
-    from types import SimpleNamespace
-
-    from app.services.speech_assessment_service import assess_speech_request
-
     captured = {}
     _patch_happy_path(monkeypatch, captured)
 
@@ -778,3 +776,40 @@ def test_recording_is_deleted_when_the_request_is_cancelled(
         asyncio.run(assess_speech_request(upload))
 
     _assert_recording_discarded(captured)
+
+
+@pytest.mark.parametrize("insert_fails", [False, True])
+def test_cancelling_during_the_insert_never_splits_row_and_recording(
+    monkeypatch: pytest.MonkeyPatch,
+    insert_fails: bool,
+):
+    """The recording is kept when the row was written and deleted when it was not."""
+
+    captured = {}
+    _patch_happy_path(monkeypatch, captured)
+    inserting, proceed = threading.Event(), threading.Event()
+
+    def _slow_insert(_data):
+        inserting.set()
+        assert proceed.wait(5)
+        return 0 if insert_fails else 1
+
+    monkeypatch.setattr(
+        "app.services.speech_assessment_service.create_assessment", _slow_insert)
+
+    upload = SpeechAssessmentRequest.model_construct(
+        guid=uuid4(), task_id=1, file=SimpleNamespace(filename="sample.wav"),
+        description=None)
+
+    async def _cancel_mid_insert():
+        task = asyncio.create_task(assess_speech_request(upload))
+        assert await asyncio.to_thread(inserting.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0)
+        proceed.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(_cancel_mid_insert())
+
+    assert os.path.exists(captured["temp_path"]) is not insert_fails

@@ -1,11 +1,11 @@
+import fcntl
 import logging
-from pathlib import Path
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
-import fcntl
-
+from pathlib import Path
 
 _APP_LOGGER_NAME = "app"
 _DEFAULT_LOG_FORMAT = "%(asctime)s %(levelname)s [%(name)s] %(message)s"
@@ -100,7 +100,7 @@ class UtcDailyFileHandler(logging.FileHandler):
             self._handle_emit_exception(record, exc)
 
     @contextmanager
-    def _interprocess_lock(self):
+    def _interprocess_lock(self) -> Iterator[None]:
         lock_file = None
         try:
             self._logs_root.mkdir(mode=0o700, parents=True, exist_ok=True)

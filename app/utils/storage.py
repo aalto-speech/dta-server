@@ -37,8 +37,7 @@ def delete_user_audio(guid: UUID) -> int:
     root = Path(SETTINGS.audio_save_dir).resolve()
     target = (root / str(guid)).resolve()
 
-    # shutil.rmtree is unforgiving, so refuse anything that is not a direct child of
-    # the audio root regardless of what the GUID string expanded to.
+    # rmtree is unforgiving, so refuse anything but a direct child of the audio root.
     if target == root or target.parent != root:
         raise ValueError(f"Refusing to delete audio outside {root}: {target}")
 

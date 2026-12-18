@@ -1,6 +1,5 @@
 # pylint: disable=redefined-outer-name
 
-import asyncio
 import sqlite3
 from datetime import datetime
 from uuid import UUID, uuid4
@@ -90,7 +89,7 @@ def test_onboarding_handler_calls_create_user(monkeypatch: pytest.MonkeyPatch):
         guid=data["guid"],
     )
 
-    response = asyncio.run(onboarding(request_model))
+    response = onboarding(request_model)
 
     assert response.status_code == 201
     assert called == {
@@ -283,7 +282,7 @@ def test_onboarding_endpoint_other_languages_string_conversion(
         guid=data["guid"],
     )
 
-    response = asyncio.run(onboarding(request_model))
+    response = onboarding(request_model)
 
     assert response.status_code == 201
     assert captured["other_languages"] == ["English", "Swedish"]
@@ -419,3 +418,23 @@ def test_onboarding_model_bounds_languages_after_splitting_a_string():
 
     data["native_languages"] = "\n".join(["Finnish"] * LANGUAGES_MAX_COUNT)
     assert OnboardingRequest(**data).native_languages == ["Finnish"] * LANGUAGES_MAX_COUNT
+
+
+def test_learning_duration_is_deprecated_but_still_stored(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+):
+    """Older app versions still send it, so marking it deprecated must not drop the value."""
+
+    captured = {}
+    monkeypatch.setattr(
+        "app.services.onboarding_service.create_user",
+        lambda data: captured.update(duration=data.finnish_learning_duration),
+    )
+
+    response = client.post("/onboarding", data=_valid_onboarding_form_data())
+
+    assert response.status_code == 201
+    assert captured["duration"] == "months_6_9"
+
+    schema = client.get("/openapi.json").json()["components"]["schemas"]["OnboardingRequest"]
+    assert schema["properties"]["finnish_learning_duration"]["deprecated"] is True

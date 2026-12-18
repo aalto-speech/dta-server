@@ -53,6 +53,8 @@ scores — and those are where integrations actually go wrong.
 - Request body limit is 10 MB (enforced by the proxy and again by the app). The proxy's
   413 is `FILE_TOO_LARGE` with `max_size_bytes` only (no `size_bytes`); its other errors,
   such as a 502 while the server restarts, are `HTTP_ERROR`. Both use the envelope below.
+- An unknown path (404), a wrong method (405) and a malformed multipart body (400) are also
+  `HTTP_ERROR`. Before v1.6.0 these three sent `detail` as a plain string.
 
 ### Error format
 
@@ -169,7 +171,7 @@ life of the study without breaking account creation:
 | `native_languages` | string or repeated field | Free text (e.g. `Vietnamese`); newline-separated also accepted. At most 20 entries of 256 characters each |
 | `other_languages` | string or repeated field | Free text; may be empty. At most 20 entries of 256 characters each |
 | `moved_to_finland` | string | A 4-digit year ≥ 2015, or `before_2015`. No longer collected by the app since 2.0.0; historical rows keep their values |
-| `finnish_learning_duration` | enum | `months_0_3` … `years_10_plus`. No longer collected since app 2.0.0 |
+| `finnish_learning_duration` | enum | **Deprecated**, do not send. `months_0_3` … `years_10_plus`. Not collected since app 2.0.0; still stored if an older app sends it |
 | `background_form_completed` | bool | |
 | `background_form_timestamp` | ISO 8601 datetime | |
 | `app_version` | string | Recorded for analytics; please send it. At most 32 characters, as on `POST /events` |
@@ -721,7 +723,7 @@ GUID=$(uuidgen); NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ); BASE=https://<domain>/api/v
 curl -X POST $BASE/onboarding \
   -F "guid=$GUID" -F "app_version=dev" -F "gender=prefer_not_to_answer" \
   -F "age_group=age_29_39" -F "native_languages=English" -F "other_languages=" \
-  -F "moved_to_finland=2020" -F "finnish_learning_duration=years_1_1.5" \
+  -F "moved_to_finland=2020" \
   -F "finnish_self_assessment=A2" -F "background_form_completed=true" \
   -F "background_form_timestamp=$NOW" -F "consent_accepted=true" -F "consent_timestamp=$NOW"
 

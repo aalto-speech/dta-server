@@ -1,15 +1,13 @@
 import hmac
 from uuid import UUID
 
-from fastapi import Header
-
 from app.config import SETTINGS
 from app.db import get_user_consent
 from app.error_handlers import AppError, ErrorType
 from app.models.user_requests import GetUserConsentInput
 
 
-def validate_delete_access(delete_key: str = Header(...)) -> None:
+def validate_delete_access(delete_key: str) -> None:
     """Validate the server delete key that authorises erasing a user's data.
 
     An unset SERVER_DELETE_KEY rejects every key, the empty one included, so a

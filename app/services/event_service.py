@@ -1,6 +1,6 @@
 import json
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import Response
 
@@ -25,7 +25,7 @@ logger = get_logger(__name__)
 def _utcnow() -> datetime:
     """Return the current UTC time. A function so tests can freeze it."""
 
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _to_db_input(event: ValidatedEvent) -> CreateEventInput:

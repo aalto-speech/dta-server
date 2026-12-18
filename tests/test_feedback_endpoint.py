@@ -1,6 +1,5 @@
 # pylint: disable=redefined-outer-name
 
-import asyncio
 from uuid import UUID, uuid4
 
 import pytest
@@ -151,7 +150,7 @@ def test_feedback_routes_assessment_types_to_assessment_feedback(monkeypatch: py
                 data["feedback_classification"]),
         )
 
-        response = asyncio.run(feedback(request_model))
+        response = feedback(request_model)
 
         assert response.status_code == 201
         assert called["type"] == "assessment"
@@ -183,7 +182,7 @@ def test_feedback_routes_experience_types_to_experience_feedback(monkeypatch: py
                 data["feedback_classification"]),
         )
 
-        response = asyncio.run(feedback(request_model))
+        response = feedback(request_model)
 
         assert response.status_code == 201
         assert called["type"] == "experience"

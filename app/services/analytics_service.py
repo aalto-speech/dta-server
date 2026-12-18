@@ -3,15 +3,14 @@ from fastapi.responses import JSONResponse
 
 from app.db import get_cohort_stats
 from app.models.analytics import (
-    ComparisonUnavailable,
     ComparisonRequest,
     ComparisonResponse,
+    ComparisonUnavailable,
     GetCohortStatsInput,
 )
 from app.utils import rate_limit
 from app.utils.logger import get_logger
 from app.validators import auth
-
 
 logger = get_logger(__name__)
 

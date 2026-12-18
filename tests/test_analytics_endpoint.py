@@ -87,7 +87,7 @@ def test_analytics_comparison_returns_stats_payload(
         "cohort_size": SETTINGS.min_cohort_size,
         "percentile": 0.83,
         "rank": 1,
-        "display": build_display(1, SETTINGS.min_cohort_size),
+        "display": build_display(1, SETTINGS.min_cohort_size).model_dump(),
     }
     assert captured == {
         "guid": form_data["guid"],

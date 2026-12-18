@@ -11,7 +11,7 @@ import ipaddress
 import math
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -168,10 +168,13 @@ def ip_key(host: str) -> str:
     return str(address)
 
 
-def per_ip(rule: RateLimit) -> Callable[[Request], None]:
-    """Build a FastAPI dependency that applies `rule` to the client's IP address."""
+def per_ip(rule: RateLimit) -> Callable[[Request], Awaitable[None]]:
+    """Build a FastAPI dependency that applies `rule` to the client's IP address.
 
-    def _dependency(request: Request) -> None:
+    Async so that it needs no threadpool slot, which slow database work can use up.
+    """
+
+    async def _dependency(request: Request) -> None:
         enforce(rule, ip_key(client_ip(request)))
 
     return _dependency
