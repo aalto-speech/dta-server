@@ -44,14 +44,14 @@ class FeedbackRequest(BaseModel):
     @field_validator("comment")
     @classmethod
     def validate_comment(cls, value: str | None) -> str | None:
-        """Validate the comment length when provided."""
+        """Validate the comment length when provided; empty means null."""
 
         if value is not None and len(value) > FEEDBACK_COMMENT_MAX_LENGTH:
             raise ValueError(
                 f"comment must not exceed {FEEDBACK_COMMENT_MAX_LENGTH} characters."
             )
 
-        return value
+        return value or None
 
     @model_validator(mode="after")
     def validate_assessment_id_pairing(self) -> Self:

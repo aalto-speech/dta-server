@@ -2,7 +2,7 @@ from enum import StrEnum
 from typing import Annotated, Self
 from uuid import UUID
 
-from fastapi import Form, Header
+from fastapi import Body, Header
 from pydantic import BaseModel
 
 
@@ -41,12 +41,12 @@ class DeleteUserRequest(BaseModel):
     guid: UUID
 
     @classmethod
-    def as_form(
+    def from_request(
         cls,
         x_delete_key: Annotated[str, Header(alias="X-Delete-Key")],
-        guid: Annotated[UUID, Form()],
+        guid: Annotated[UUID, Body(embed=True)],
     ) -> Self:
-        """Build the model from form fields and a header."""
+        """Build the model from the JSON body and a header."""
 
         return cls(guid=guid, delete_key=x_delete_key)
 

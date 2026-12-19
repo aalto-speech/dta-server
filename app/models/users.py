@@ -1,14 +1,14 @@
-from typing import Annotated, Self
 from uuid import UUID
 
-from fastapi import Form
 from pydantic import BaseModel
 
 from app.models.onboarding import CEFRLevel
 
 
 class SetUserCEFRLevelRequest(BaseModel):
-    """Form payload for `PATCH /users/level`.
+    """Payload for `PATCH /users/level`.
+
+    Takes a target level, not a direction, so a retried request changes nothing.
 
     Attributes:
         guid: The user's GUID.
@@ -17,19 +17,6 @@ class SetUserCEFRLevelRequest(BaseModel):
 
     guid: UUID
     cefr_level: CEFRLevel
-
-    @classmethod
-    def as_form(
-        cls,
-        guid: Annotated[UUID, Form()],
-        cefr_level: Annotated[CEFRLevel, Form()],
-    ) -> Self:
-        """Build the model from form fields.
-
-        Takes a target level, not a direction, so a retried request changes nothing.
-        """
-
-        return cls(guid=guid, cefr_level=cefr_level)
 
 
 class SetUserCEFRLevelResponse(BaseModel):

@@ -210,7 +210,7 @@ def test_endpoint_returns_the_stored_level(
 def test_level_route_is_not_the_delete_route(client: TestClient):
     """`/users/level` is deliberately its own path: `/users` erases the account."""
 
-    paths = {getattr(route, "path", None) for route in app.routes}
+    paths = app.openapi()["paths"]
 
     assert "/users/level" in paths
     assert "/users" in paths

@@ -28,10 +28,14 @@ this app does not export user data, and deletion is `DELETE /users`.
 ## Request notes
 
 - The app is served behind a `/api/v1` root path when using the reverse proxy.
-- Most write endpoints accept form data.
-- `POST /speech/assess` requires multipart form data with a `.wav` file.
+- Request bodies are JSON, except on `POST /speech/assess`, which requires multipart form
+  data with a `.wav` file.
+- The endpoints that took form data before v1.6.0 still accept it, for older apps. This is
+  deprecated and left out of the OpenAPI schema. Each such request is logged as
+  `Deprecated form body: <method> <path>`; once those lines stop, form support can be
+  removed (`app/utils/form_request.py`).
 - `DELETE /users` requires header `X-Delete-Key` (matching `SERVER_DELETE_KEY`) and
-  form field `guid`. It erases the
+  `guid` in the JSON body. It erases the
   user's row (related rows follow by FK cascade) **and** their stored recordings
   (`AUDIO_SAVE_DIR/<guid>/`). Recordings go first: if they cannot be removed the call
   fails with `500` and the user row is left in place, so the deletion stays visible and
