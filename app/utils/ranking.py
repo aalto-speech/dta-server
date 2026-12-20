@@ -15,9 +15,9 @@ from app.models.analytics import ComparisonDisplay
 # size. "#1, top 9%" can only mean 12 learners.
 _PERCENT_RUNGS = (1, 5, 10, 25, 50)
 
-# "Top N". 1-10 are exact places: the app renders them as "#N", so no value up to 10 may ever
-# be a bucket. Past 100, only the percent is shown.
-_RANK_RUNGS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 25, 50, 100)
+# "Top N". The podium and "top ten" are categories learners already think in, so those
+# rungs are the finest. Past 100, only the percent is shown.
+_RANK_RUNGS = (1, 2, 3, 5, 10, 25, 50, 100)
 
 # Below this, no position is displayed at all.
 _DISPLAY_CUTOFF_PERCENT = 50.0
