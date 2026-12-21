@@ -261,6 +261,12 @@ if [[ ${#CHANGED_CONFIG[@]} -gt 0 && "${UPDATE_CONFIG}" == 1 ]]; then
       warn "If you replace it, re-add 'devices: [nvidia.com/gpu=all]' to the inference service"
       warn "(docs/SETUP.md, 'GPU runtime') or production scoring will run on the CPU / fail."
     fi
+    if [[ "${repo_path}" == "compose.yaml" ]] && grep -q '^[^#]*network_mode: host' "${local_path}" 2>/dev/null &&
+      ! grep -q '^[^#]*network_mode: host' "${remote}"; then
+      warn "The current compose.yaml runs Caddy on the host network and the release version does not."
+      warn "If you replace it, re-apply that setup (docs/SETUP.md, 'Client addresses') or Caddy"
+      warn "sees every client as one address and the per-IP rate limits count everyone together."
+    fi
     if confirm "Replace ${local_path}?"; then
       [[ -f "${local_path}" ]] && cp -p "${local_path}" "${local_path}.bak"
       mkdir -p "$(dirname "${local_path}")"
