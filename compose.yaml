@@ -5,6 +5,9 @@ services:
     # Production leaves it unset (:latest); staging sets DTA_TAG=staging.
     image: ghcr.io/aalto-speech/dta-server:${DTA_TAG:-latest}
     restart: unless-stopped
+    # The image's command without uvicorn's access log, so client IPs are not written to
+    # the container log (journald on the servers). Rate limits do not need the log.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
     volumes:
       - database:/data
       - hf-models:/hf/models

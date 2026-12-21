@@ -2,6 +2,11 @@
 	# ACME contact
 	email "{$ACME_EMAIL}"
 
+	# Production runs Caddy on the host network, so it sees client IPs. Rootless, it
+	# cannot bind 80/443; iptables redirects them to HTTP_PORT/HTTPS_PORT.
+	http_port {$HTTP_PORT:80}
+	https_port {$HTTPS_PORT:443}
+
 	servers {
 		# TODO: HTTP1 support will be removed in the future
 		protocols h1 h2

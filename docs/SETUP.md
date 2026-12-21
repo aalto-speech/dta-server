@@ -158,6 +158,40 @@ In `~/dta/compose.yaml`, give the inference service the GPU with the CDI form
       - nvidia.com/gpu=all
 ```
 
+Production holds the NVIDIA packages (`apt-mark hold`, since 2026-12-21). An unattended driver
+upgrade replaces the libraries but leaves the old kernel module loaded until a reboot. The running
+scorer keeps working, but the next container start fails, and `nvidia-cdi-refresh.service` fails
+on the same mismatch. Upgrade the driver by hand in a maintenance window, then reboot or reload the
+modules. Run `nvidia-smi` first. Both steps are in the production runbook.
+
+### Client addresses (rootless podman)
+
+Under rootless podman, published ports go through `rootlessport`, which connects to the
+container from the network's own address. Caddy then sees **every** client as one
+`10.89.x` address. It forwards that address as `X-Forwarded-For`, so the per-IP rate
+limits count all users together. `FORWARDED_ALLOW_IPS` cannot fix this, because the real
+address never reaches Caddy.
+
+Production therefore runs Caddy on the host network. These are hand edits in
+`~/dta/compose.yaml`, and `update.sh --config` warns before replacing them:
+
+```yaml
+  dta:
+    ports:
+      - "127.0.0.1:8000:8000"     # loopback only; Caddy reaches the app here
+  caddy:
+    network_mode: host            # instead of ports: 8080:80 / 8443:443
+    environment:
+      UPSTREAM: 127.0.0.1:8000
+      HTTP_PORT: "8080"           # Caddyfile http_port / https_port: rootless Caddy
+      HTTPS_PORT: "8443"          # cannot bind 80/443; iptables redirects them here
+```
+
+The iptables `REDIRECT` from 80/443 keeps the client's address. Keep `FORWARDED_ALLOW_IPS=*`:
+the app still sees Caddy as a `10.89.x` peer, and it is published on 127.0.0.1 only. Caddy
+replaces any `X-Forwarded-For` a client sends. To check, send a request with a tagged
+`User-Agent` and confirm that Caddy's access log shows your address (masked) and not `10.89.0.0`.
+
 ### Model weights (both staging and production)
 
 The speech scorer's weights (~15.9 GB) are **not** in any container image. Fetch
@@ -267,7 +301,7 @@ when the line is left empty.
 | `MIN_COHORT_SIZE`      | `100`             | Minimum cohort size for analytics or assessments.                    |
 | `MIN_USER_ASSESSMENTS` | `3`               | Minimum number of user assessments required.                         |
 | `RATE_LIMIT_ENABLED`   | `true`            | Enforce request rate limits (429 `RATE_LIMITED`). Set `false` only for load tests. Off by default when `APP_ENV=test`. |
-| `FORWARDED_ALLOW_IPS`  | `*`               | Addresses uvicorn trusts for `X-Forwarded-For`. Must include Caddy, or every client shares one rate-limit bucket. `*` is safe while the app container publishes no port. |
+| `FORWARDED_ALLOW_IPS`  | `*`               | Addresses uvicorn trusts for `X-Forwarded-For`. Must include Caddy, or every client shares one rate-limit bucket. `*` is safe while the app container publishes no port, or publishes it on 127.0.0.1 only. Under rootless podman, Caddy also needs the host network; see "Client addresses". |
 | `DTA_TAG`              | `latest`          | Image tag both containers run (`staging` on staging servers).        |
 | `DTA_DEVICE`           | `cuda`            | Device for the speech scorer (`cpu` on staging without GPU).         |
 | `DTA_AUTOCAST_DTYPE`   | `bfloat16`        | Scorer autocast dtype. Production sets `float16`: its P100 (Pascal) has no bf16, and fp32 halves throughput. |
