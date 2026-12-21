@@ -74,12 +74,23 @@ The container and local runtime both serve the API with FastAPI:
 fastapi run app/main.py --host 0.0.0.0 --port 8000
 ```
 
+## Adding an endpoint
+
+- Write the handler as a plain `def` if it touches SQLite or the disk. FastAPI then runs it
+  in a threadpool. In an `async def`, the same call stalls every other request.
+- Use `async def` only when the handler has to `await` something. Move its blocking steps to
+  the threadpool, as `app/services/speech_assessment_service.py` does.
+- Raise `AppError` for errors, so clients always get the documented error envelope.
+- Declare a `response_model` and every error status in `responses`. Generated clients are
+  built from them.
+- Add the new request to `tests/test_blocking_io.py`.
+
 ## Key environment variables
 
 - `APP_ENV`: `development`, `test`, `staging`, or `production`.
 - `DATABASE`: SQLite file path for non-local environments.
 - `AUDIO_SAVE_DIR`: upload storage directory for non-local environments.
-- `SERVER_DELETE_KEY`: required for `production` (pre-v1.2.0 name: `ADMIN_API_KEY`, still accepted).
+- `SERVER_DELETE_KEY`: required for `production`; when unset, `DELETE /users` rejects every request (pre-v1.2.0 name: `ADMIN_API_KEY`, still accepted).
 - `MIN_COHORT_SIZE`: minimum cohort size for comparison analytics.
 - `MIN_USER_ASSESSMENTS`: minimum scored assessments for user comparison.
 

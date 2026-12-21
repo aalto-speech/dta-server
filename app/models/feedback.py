@@ -1,4 +1,5 @@
 from enum import StrEnum
+from typing import Self
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -34,7 +35,7 @@ class FeedbackRequest(BaseModel):
         feedback_classification: Type of feedback being submitted.
     """
 
-    assessment_id: int | None = Field(default=None, ge=0)
+    assessment_id: int | None = Field(default=None, ge=1)
     comment: str | None = None
     guid: UUID
     reaction_value: int = Field(ge=1, le=5)
@@ -43,25 +44,18 @@ class FeedbackRequest(BaseModel):
     @field_validator("comment")
     @classmethod
     def validate_comment(cls, value: str | None) -> str | None:
-        """Validate the comment length when provided."""
+        """Validate the comment length when provided; empty means null."""
 
         if value is not None and len(value) > FEEDBACK_COMMENT_MAX_LENGTH:
             raise ValueError(
                 f"comment must not exceed {FEEDBACK_COMMENT_MAX_LENGTH} characters."
             )
 
-        return value
+        return value or None
 
     @model_validator(mode="after")
-    def validate_assessment_id_pairing(self):
-        """Enforce the assessment_id pairing rule in both directions.
-
-        Assessment-scoped feedback must reference the assessment it rates;
-        app-scoped feedback must not reference one. The second direction matters
-        as much as the first: before it was enforced, a stray assessment_id on
-        `comparison_ui` would either trip a foreign-key 409 (unlucky) or be
-        silently stored as a link to an unrelated assessment (worse).
-        """
+    def validate_assessment_id_pairing(self) -> Self:
+        """Require assessment_id for assessment-scoped feedback and forbid it otherwise."""
 
         assessment_feedback_types = {
             FeedbackClassification.SELF_ASSESSMENT,
@@ -84,11 +78,17 @@ class FeedbackRequest(BaseModel):
         return self
 
 
+class FeedbackResponse(BaseModel):
+    """Response for `POST /feedback`."""
+
+    status: str
+
+
 class CreateFeedbackInput(BaseModel):
     """Internal DB input for inserting feedback."""
 
     guid: UUID
-    assessment_id: int | None = Field(default=None, ge=0)
+    assessment_id: int | None = Field(default=None, ge=1)
     feedback_classification: FeedbackClassification
     reaction_value: int = Field(ge=1, le=5)
     comment: str | None = None

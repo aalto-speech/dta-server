@@ -6,6 +6,18 @@ Servers report their version in `GET /status` (`version`) and in OpenAPI `info.v
 feature-detect against that instead of guessing (both were added in v1.2.0; on older
 servers the `version` key is simply absent).
 
+**Changed in v1.6.0**, each explained at its endpoint below:
+
+| Change | Where |
+| --- | --- |
+| **Request bodies are JSON**; form fields still work but are deprecated. `/speech/assess` stays multipart | [Request format](#request-format) |
+| Any endpoint can return **429 `RATE_LIMITED`** with a `Retry-After` header | [Rate limits](#rate-limits) |
+| A user without consent now gets **404 `USER_NOT_FOUND`**, not 403 `USER_CONSENT_MISSING` | [Error format](#error-format) |
+| Onboarding with `consent_accepted=false`, or an impossible `consent_timestamp`, is a 422 | [`/onboarding`](#post-onboarding) |
+| Feedback checks the user, and that `assessment_id` is one of **their own** recordings (404 `ASSESSMENT_NOT_FOUND`) | [`/feedback`](#post-feedback) |
+| 422 `errors` entries no longer echo the submitted value (`input`) | [Error format](#error-format) |
+| Production no longer serves `/docs`, `/redoc` or `/openapi.json`; use staging | below |
+
 **Changed in v1.3.0**, each explained at its endpoint below:
 
 | Change | Where |
@@ -16,11 +28,12 @@ servers the `version` key is simply absent).
 | `POST /request/user` removed; deletion is `DELETE /users` | [User deletion](#user-deletion) |
 | 409 on onboarding now says `GUID_ALREADY_REGISTERED` | [`/onboarding`](#post-onboarding) |
 
-**The live contract is also machine-readable.** FastAPI publishes it and the server
-serves it:
+**The live contract is also machine-readable.** FastAPI publishes it, and development
+and staging servers serve it (production does not, since v1.6.0, because the docs map the
+whole API for anyone who asks):
 
-- Interactive docs: `https://<domain>/api/v1/docs`
-- OpenAPI schema: `https://<domain>/api/v1/openapi.json`
+- Interactive docs: `https://<staging-domain>/api/v1/docs`
+- OpenAPI schema: `https://<staging-domain>/api/v1/openapi.json`
 
 Use the schema to generate a typed client if your toolchain can (`openapi-generator`,
 `NSwag` for C#/Unity, …). This page exists because the schema alone does not tell you
@@ -31,14 +44,30 @@ scores — and those are where integrations actually go wrong.
 
 - Base URL: `https://<domain>/api/v1` — the `/api/v1` prefix is added by the reverse
   proxy; the app itself serves `/ping`, `/speech/assess`, etc.
-- **All request bodies are `multipart/form-data` or URL-encoded form fields, not JSON.**
-  This is the single most common integration mistake. Only responses are JSON.
+- Request and response bodies are JSON, except that `/speech/assess` takes
+  `multipart/form-data`. See [Request format](#request-format).
 - There is no login and no session. Every request identifies the user by a `guid` your
   app generates once (a UUID v4) and stores locally. Treat it as the user's identity:
   if it is lost, their history is unreachable.
 - No authentication on user endpoints. `DELETE /users` is maintainer-only (`X-Delete-Key`) and
   is not for the app to call — see [User deletion](#user-deletion).
-- Request body limit is 10 MB (enforced by the proxy and again by the app).
+- Request body limit is 10 MB (enforced by the proxy and again by the app). The proxy's
+  413 is `FILE_TOO_LARGE` with `max_size_bytes` only (no `size_bytes`); its other errors,
+  such as a 502 while the server restarts, are `HTTP_ERROR`. Both use the envelope below.
+- An unknown path (404), a wrong method (405) and a malformed multipart body (400) are also
+  `HTTP_ERROR`. Before v1.6.0 these three sent `detail` as a plain string.
+
+### Request format
+
+Since v1.6.0, send JSON with `Content-Type: application/json` to every endpoint with a body
+except `/speech/assess`, which uploads a file and stays `multipart/form-data`.
+
+- **Servers older than v1.6.0 reject JSON** with a 422, except on `/events`. An app that may
+  meet one must check `/status` `version` and send form fields there.
+- **Form fields are deprecated.** They still work, as `multipart/form-data` or URL-encoded,
+  so that installed apps keep working, but support will be removed in a later release.
+- Send real booleans, numbers and arrays. For "no value", send `null` or omit the field.
+  An empty string is not a substitute: `"assessment_id": ""` is a 422.
 
 ### Error format
 
@@ -49,12 +78,18 @@ Every error returns the same envelope with an HTTP status:
 ```
 
 Branch on `detail.type`, never on the message text. Types you can receive:
-`BAD_REQUEST`, `INVALID_API_KEY`, `USER_NOT_FOUND`, `USER_CONSENT_MISSING`,
+`BAD_REQUEST`, `INVALID_API_KEY`, `USER_NOT_FOUND`, `ASSESSMENT_NOT_FOUND`,
 `UNSUPPORTED_MEDIA_TYPE`, `FILE_TOO_LARGE`, `AUDIO_TOO_SHORT`, `AUDIO_TOO_LONG`,
-`SCORING_UNAVAILABLE`,
+`SCORING_UNAVAILABLE`, `RATE_LIMITED`,
 `NOT_IMPLEMENTED`, `GUID_ALREADY_REGISTERED`, `DATABASE_CONSTRAINT_ERROR`,
 `DATABASE_UNAVAILABLE`, `DATABASE_ERROR`, `INTERNAL_SERVER_ERROR`, `HTTP_ERROR`,
 `VALIDATION_ERROR`.
+
+`USER_CONSENT_MISSING` (403) is **no longer sent since v1.6.0**. A user who has not
+consented gets the same 404 `USER_NOT_FOUND` as an unknown guid, so a response never
+reveals whether a guid is registered. Onboarding refuses to create a user without consent,
+so only accounts created before v1.6.0 can be in that state, and sending them through
+onboarding again is the right response. Keep any existing 403 handling for older servers.
 
 Since v1.2.0 this envelope is **published in the OpenAPI schema** (`ErrorEnvelope`,
 referenced from every endpoint's error responses), so generated clients can parse it.
@@ -64,7 +99,7 @@ same object plus an `errors` array; every other status is the plain object.**
 
 FastAPI's own request validation (a missing field, a malformed UUID) returns **422**
 with `type: VALIDATION_ERROR` plus an extra `detail.errors` array naming the offending
-fields:
+fields. Since v1.6.0 the entries do not include the submitted value (`input`):
 
 ```json
 {"detail": {"type": "VALIDATION_ERROR", "message": "Invalid request payload",
@@ -74,6 +109,30 @@ fields:
 
 A 422 means the client is wrong, not the user — surface `detail.errors` in your logs
 during development, it names the exact field.
+
+### Rate limits
+
+Since v1.6.0 the server limits how fast one client can call it. Over a limit, any endpoint
+returns **429** `RATE_LIMITED` with a `Retry-After` header and the same number in
+`detail.retry_after_seconds`. Wait that long before retrying; do not retry in a loop.
+
+The limits are far above what one learner does in normal use, and several learners on the
+same network (a classroom, a mobile carrier) share only the per-address limits. Over IPv6,
+"one address" means one /64 network, since a device can change addresses inside its /64:
+
+| What | Limit |
+| --- | --- |
+| Any request, per IP address | 600 per minute |
+| `POST /onboarding`, per IP address | 60 per hour |
+| `POST /speech/assess`, per IP address | 200 per 10 minutes |
+| `POST /speech/assess`, per user | 20 per 10 minutes |
+| `POST /feedback`, per user | 120 per 10 minutes |
+| `POST /events`, per user | 120 per 10 minutes |
+| `POST /analytics/comparison`, per user | 120 per 10 minutes |
+| `PATCH /users/level`, per user | 20 per hour |
+
+For `/events`, a 429 means the batch was not stored: keep it in the buffer and send it
+after `Retry-After`.
 
 ## The call sequence
 
@@ -112,8 +171,8 @@ life of the study without breaking account creation:
 | Field | Type | Values |
 | --- | --- | --- |
 | `guid` | UUID | Generated and stored by your app |
-| `consent_accepted` | bool | Must be `true`; without consent there is no user |
-| `consent_timestamp` | ISO 8601 datetime | e.g. `2026-08-02T10:15:00Z` |
+| `consent_accepted` | bool | Must be `true`; without consent there is no user. Since v1.6.0 `false` is a 422 and nothing is stored |
+| `consent_timestamp` | ISO 8601 datetime | e.g. `2026-08-02T10:15:00Z`. Send it with a timezone; one without is read as UTC. Since v1.6.0 a value before 2025-01-01 or more than a day in the future is a 422 |
 | `finnish_self_assessment` | enum | `A1`, `A2`, `B1`, `B2`, `C1_plus` — defines the cohort `/analytics/comparison` ranks against, which is why it is required. Dropping or renaming it needs a coordinated release. |
 
 **Research metadata — optional. Omitted or sent empty stores null; never a 422:**
@@ -122,26 +181,28 @@ life of the study without breaking account creation:
 | --- | --- | --- |
 | `gender` | enum | `woman`, `man`, `other`, `prefer_not_to_answer` |
 | `age_group` | enum | `age_18_28`, `age_29_39`, `age_40_50`, `age_51_61`, `age_62_plus` |
-| `native_languages` | string or repeated field | Free text (e.g. `Vietnamese`); newline-separated also accepted |
-| `other_languages` | string or repeated field | Free text; may be empty |
-| `moved_to_finland` | string | A 4-digit year ≥ 2015, or `before_2015`. No longer collected by the app since 2.0.0; historical rows keep their values |
-| `finnish_learning_duration` | enum | `months_0_3` … `years_10_plus`. No longer collected since app 2.0.0 |
+| `native_languages` | array of strings, or string | Free text (e.g. `Vietnamese`); newline-separated also accepted. At most 20 entries of 256 characters each |
+| `other_languages` | array of strings, or string | Free text; may be empty. At most 20 entries of 256 characters each |
+| `moved_to_finland` | int or string | A 4-digit year ≥ 2015, or `before_2015`. No longer collected by the app since 2.0.0; historical rows keep their values |
+| `finnish_learning_duration` | enum | **Deprecated**, do not send. `months_0_3` … `years_10_plus`. Not collected since app 2.0.0; still stored if an older app sends it |
 | `background_form_completed` | bool | |
 | `background_form_timestamp` | ISO 8601 datetime | |
-| `app_version` | string | Recorded for analytics; please send it |
+| `app_version` | string | Recorded for analytics; please send it. At most 32 characters, as on `POST /events` |
 
 **Unknown fields are ignored, not rejected** — a newer app can start sending a question
 before the server knows it. (They are not stored yet; promoting them to columns is a
 server release.) Values that ARE provided are still validated: a wrong enum value is
-still a 422 — the tiering forgives absence, not garbage. There is deliberately no
+still a 422 — the tiering forgives absence, not garbage, and so is free text past the
+limits above. There is deliberately no
 server-side defaulting (a fabricated `A1` would corrupt the cohort for everyone else).
 
-`native_languages` and `other_languages` accept either one value or the field repeated
-once per language (verified against the running server).
+`native_languages` and `other_languages` accept an array or a single string. In a form,
+repeat the field once per language instead of sending an array.
 
 **Both are stored as a JSON array of strings, and free text is fine.** One value
 (`"English and a little Swedish"`) is stored as a one-element array; a newline-separated
-value is split into several; empty or omitted stores **null**, not `[]`. So a client that
+value is split into several (before v1.6.0 it was stored as one); empty or omitted stores
+**null**, not `[]`. So a client that
 switches these fields from checkboxes to a free-text box needs no server change — the
 column simply starts holding sentences instead of enum-ish words. Nothing on the server
 parses their contents; whoever analyses the column later should expect free text.
@@ -421,14 +482,17 @@ the 503 they could act on. If this number ever changes it changes here first.
 
 | Status | `type` | Meaning and what to do |
 | --- | --- | --- |
-| 404 | `USER_NOT_FOUND` | Not onboarded — send the user through onboarding |
-| 403 | `USER_CONSENT_MISSING` | Consent was not accepted |
+| 404 | `USER_NOT_FOUND` | Not onboarded, or (before v1.6.0 onboarding) onboarded without consent — send the user through onboarding |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | Wrong `Content-Type` on the file part |
 | 400 | `BAD_REQUEST` | Not a `.wav` filename, corrupt or unreadable WAV, unmapped `task_id`, or (v1.4.0) a completely silent recording, message `"Audio file is silent."` — often a muted or blocked microphone, so check mic permission before asking for a retry |
 | 400 | `AUDIO_TOO_SHORT` | Under 3 s (v1.4.0). `detail` carries `duration_seconds` and `min_duration_seconds` — often a recording stopped by accident; ask the learner to record again |
 | 413 | `FILE_TOO_LARGE` | Over 10 MB. `detail` carries `size_bytes` and `max_size_bytes` — a short recording landing here means the client wrote the WAV at the wrong rate or depth |
 | 413 | `AUDIO_TOO_LONG` | Over 90 s (v1.2.0; was `FILE_TOO_LARGE` before). `detail` carries `duration_seconds` and `max_duration_seconds` — arriving here at all means client and server disagree about the recording's length |
 | 503 | `SCORING_UNAVAILABLE` | See below — `detail.reason` says which case you are in |
+| 429 | `RATE_LIMITED` | Too many recordings; wait `Retry-After` seconds. See [Rate limits](#rate-limits) |
+
+A rejected recording is not kept on the server (since v1.6.0). After any error, including
+a 503, retry by sending the recording again.
 
 **503 carries a `reason` since v1.2.0**, plus a `Retry-After` header when a retry makes
 sense:
@@ -448,7 +512,7 @@ On older servers `reason` is absent — treat that as `starting_up` (the old adv
 | `guid` | UUID | |
 | `feedback_classification` | enum | `self_assessment`, `result_accuracy`, `result_understanding`, `comparison_ui`, `overall_experience` |
 | `reaction_value` | int | **1–5** (emoji sentiment — do not confuse with the 0–6 CEFR scale) |
-| `assessment_id` | int | **Required** for `self_assessment`, `result_accuracy`, `result_understanding`; **must be genuinely absent** — not 0, not null — for `comparison_ui` and `overall_experience` |
+| `assessment_id` | int | **Required** for `self_assessment`, `result_accuracy`, `result_understanding`; **must be omitted or null**, not 0, for `comparison_ui` and `overall_experience` |
 | `comment` | string, optional | ≤ 500 characters |
 
 Returns **201**. The pairing rule is deliberate, stable, and **enforced in both
@@ -458,6 +522,12 @@ second direction was unenforced: a stray id either tripped a 409 foreign-key err
 was silently stored as a link to an unrelated assessment.) Rows for `comparison_ui` /
 `overall_experience` carry the `guid`, so they are attributable and queryable per user
 without an assessment link.
+
+**Since v1.6.0 feedback makes the same checks as the other endpoints.** An unknown or
+not-consented guid is 404 `USER_NOT_FOUND`. An `assessment_id` that does not exist, or
+belongs to another user, is 404 `ASSESSMENT_NOT_FOUND`; only the `assessment_id` returned
+by this user's own `/speech/assess` can be rated. (Before v1.6.0 an unknown guid or id was
+a 409 `DATABASE_CONSTRAINT_ERROR`.)
 
 > [!IMPORTANT]
 > **Posting the same answer again updates it — it does not add a row (v1.3.0).** One
@@ -490,7 +560,7 @@ Where the user stands against others at the same self-reported CEFR level.
 | Field | Type | Notes |
 | --- | --- | --- |
 | `guid` | UUID | |
-| `days` | int, optional | Window: `14`, `30`, `90`, `180`, `365`, `730`, `1460`. Omit (or send empty) for all-time |
+| `days` | int, optional | Window: `14`, `30`, `90`, `180`, `365`, `730`, `1460`. Omit (or send null) for all-time |
 
 > [!NOTE]
 > `days` requires **v1.2.0 or newer**. On v1.1.2 and earlier every value was rejected
@@ -519,12 +589,17 @@ a learner should see.
 | Field | Meaning |
 | --- | --- |
 | `top_percent` | Render as "top N %". One of `1`, `5`, `10`, `25`, `50`, or `null` |
-| `top_rank` | Render as "top N" / "#N". One of `1`, `2`, `3`, `5`, `10`, `25`, `50`, `100`, or `null` |
+| `top_rank` | One of `1` to `10`, `25`, `50`, `100`, or `null`. `1` to `10` are the learner's exact place: render as "#N". `25`, `50` and `100` are buckets: render as "top N" |
 
 **`null` means show nothing** — no position, no placeholder, no "unranked". The learner
 still sees their score and CEFR band, which is the information that matters. Both fields
 are `null` for anyone in the bottom half of their cohort, and `top_rank` alone is `null`
 past #100, where a rank number stops carrying meaning.
+
+**Exact places 1–10 are new in v1.6.0.** Before that, `top_rank` was one of `1`, `2`, `3`,
+`5`, `10`, ..., and `5` and `10` were rounded-up buckets: a learner in 4th place got `5`.
+Render `4` to `10` as "#N" only against a v1.6.0 or later server (`/status` `version`).
+Against an older one, render anything above 3 as "top N".
 
 The server owns these ladders for the same reason it owns the CEFR label: they will be
 revised as cohorts grow, and a revision has to reach every installed app without a client
@@ -572,7 +647,7 @@ at from now on.
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `guid` | UUID | form field |
+| `guid` | UUID | |
 | `cefr_level` | enum | `A1`, `A2`, `B1`, `B2`, `C1_plus` — the **target**, never a direction |
 
 Returns **200** `{"guid": "...", "cefr_level": "A2"}` — the level as stored. **404**
@@ -601,7 +676,7 @@ stays visible and retryable.
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `guid` | UUID | form field (yes, a body on DELETE — `UnityWebRequest.Delete` sends none, so build the request by hand) |
+| `guid` | UUID | in the JSON body (yes, a body on DELETE — `UnityWebRequest.Delete` sends none, so build the request by hand) |
 | `X-Delete-Key` | header | must equal the server's `SERVER_DELETE_KEY` |
 
 | Status | Meaning | What to tell the user |
@@ -632,10 +707,16 @@ v1.3.0.
 
 ## Practical notes for Unity / C#
 
-- Use `UnityWebRequest.Post` with a `List<IMultipartFormSection>`;
-  `MultipartFormFileSection(name, bytes, fileName, "audio/wav")` for the recording. Do
-  **not** set `Content-Type` manually — the boundary must match.
-- Send booleans as `"true"` / `"false"` and timestamps as ISO 8601 with `Z`.
+- For JSON, use `UnityWebRequest.Post(url, json, "application/json")`. `PATCH` and `DELETE`
+  have no such helper: build a `UnityWebRequest(url, method)` with an `UploadHandlerRaw`
+  holding the UTF-8 bytes, a `DownloadHandlerBuffer`, and the `Content-Type` header.
+- `JsonUtility` cannot write `null`: it turns a null string into `""` and has no nullable
+  numbers, so an unset `assessment_id` becomes 0, which is a 422. Use Newtonsoft Json.NET
+  (`com.unity.nuget.newtonsoft-json`) for these bodies.
+- For the recording, use `UnityWebRequest.Post` with a `List<IMultipartFormSection>` and
+  `MultipartFormFileSection(name, bytes, fileName, "audio/wav")`. Do **not** set
+  `Content-Type` manually there — the boundary must match.
+- Send timestamps as ISO 8601 with `Z`.
 - Set `UnityWebRequest.timeout = 60` or more for `/speech/assess`; the default is often
   too short for a 90 s recording on mobile data.
 - Microphone capture: record 16 kHz mono and write a plain PCM WAV header. Unity's
@@ -659,12 +740,15 @@ A quick end-to-end check from a terminal:
 ```bash
 GUID=$(uuidgen); NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ); BASE=https://<domain>/api/v1
 
-curl -X POST $BASE/onboarding \
-  -F "guid=$GUID" -F "app_version=dev" -F "gender=prefer_not_to_answer" \
-  -F "age_group=age_29_39" -F "native_languages=English" -F "other_languages=" \
-  -F "moved_to_finland=2020" -F "finnish_learning_duration=years_1_1.5" \
-  -F "finnish_self_assessment=A2" -F "background_form_completed=true" \
-  -F "background_form_timestamp=$NOW" -F "consent_accepted=true" -F "consent_timestamp=$NOW"
+curl -X POST $BASE/onboarding --json @- <<EOF
+{
+  "guid": "$GUID", "app_version": "dev", "gender": "prefer_not_to_answer",
+  "age_group": "age_29_39", "native_languages": ["English"], "other_languages": null,
+  "moved_to_finland": 2020, "finnish_self_assessment": "A2",
+  "background_form_completed": true, "background_form_timestamp": "$NOW",
+  "consent_accepted": true, "consent_timestamp": "$NOW"
+}
+EOF
 
 curl -X POST $BASE/speech/assess \
   -F "file=@recording.wav;type=audio/wav" -F "guid=$GUID" -F "task_id=2"

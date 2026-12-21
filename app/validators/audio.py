@@ -9,7 +9,7 @@ from app.error_handlers import AppError, ErrorType
 # Maximum allowed upload size: 10 MB
 MAX_FILE_SIZE = 10 * 1024 * 1024
 
-# Maximum allowed audio duration in seconds
+# Allowed audio duration in seconds
 MIN_AUDIO_DURATION = 3
 MAX_AUDIO_DURATION = 90
 
@@ -53,8 +53,7 @@ async def validate_file_size(file: UploadFile) -> bytes:
             break
         total_size += len(chunk)
         if total_size > MAX_FILE_SIZE:
-            # Measured values let the client see HOW far over it was: a short recording
-            # that is too large points at a wrong sample rate or bit depth client-side.
+            # A short recording that is too large points at a wrong sample rate or bit depth.
             raise AppError(
                 status_code=413,
                 error_type=ErrorType.FILE_TOO_LARGE,
@@ -96,7 +95,7 @@ def validate_wav_structure(path: Path) -> None:
         with wave.open(str(path), "rb") as wf:
             # Reading basic params forces the parser to walk the header
             wf.getparams()
-    except wave.Error as err:
+    except (wave.Error, EOFError) as err:
         raise AppError(
             status_code=400,
             error_type=ErrorType.BAD_REQUEST,
@@ -160,7 +159,7 @@ def validate_audio_contents(path: Path) -> None:
                     error_type=ErrorType.BAD_REQUEST,
                     message="Audio file is silent.",
                 )
-    except wave.Error as err:
+    except (wave.Error, EOFError) as err:
         raise AppError(
             status_code=400,
             error_type=ErrorType.BAD_REQUEST,

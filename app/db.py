@@ -3,6 +3,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from uuid import UUID
 
 from app.config import SETTINGS
 from app.models.analytics import (
@@ -22,7 +23,6 @@ from app.models.user_requests import (
     CreateUserRequestInput,
     DeleteUserDataInput,
     GetUserConsentInput,
-    GetUserInput,
     RequestStatus,
 )
 from app.models.users import SetUserCEFRLevelInput
@@ -49,12 +49,9 @@ def _window_filter_sql(days: DayWindow | None) -> tuple[str, tuple[str, ...]]:
 
 
 def _get_user_cefr_level(db: sqlite3.Connection, guid: str) -> str:
-    """Look up the level the user is CURRENTLY working at, or raise when they are missing.
+    """Return the level the user is working at now. Raises ValueError for an unknown user.
 
-    COALESCE, not a plain read: `current_cefr_level` is NULL until the learner moves
-    themselves with PATCH /users/level, and NULL means "never moved", so it falls back to
-    the onboarding self-assessment. Every read of "what level is this user" goes through
-    here so the two columns can never drift apart in one caller and not another.
+    `current_cefr_level` is NULL until they first move, hence the fallback.
     """
 
     row = db.execute(
@@ -65,14 +62,15 @@ def _get_user_cefr_level(db: sqlite3.Connection, guid: str) -> str:
     if not row:
         raise ValueError("User not found")
 
-    return row[0]
+    level: str = row[0]
+    return level
 
 
 def _count_scored_assessments(
     db: sqlite3.Connection,
     guid: str,
 ) -> int:
-    """Count scored assessments for a user within the requested window."""
+    """Count a user's scored assessments."""
 
     query = """
         SELECT COUNT(*)
@@ -81,7 +79,8 @@ def _count_scored_assessments(
         AND a.proficiency IS NOT NULL
     """
 
-    return db.execute(query, (guid,)).fetchone()[0]
+    count: int = db.execute(query, (guid,)).fetchone()[0]
+    return count
 
 
 @contextmanager
@@ -168,7 +167,6 @@ def get_cohort_stats(
     with database() as db:
         cefr_level = _get_user_cefr_level(db, target_guid)
 
-        # Require enough scored assessments for the requesting user.
         assessment_count = _count_scored_assessments(
             db, target_guid
         )
@@ -185,18 +183,12 @@ def get_cohort_stats(
                 current_assessments=assessment_count,
             )
 
-        # Get all users in the same CEFR cohort with their average proficiency scores.
-        # Ordering is by score only -- ties are resolved below by competition rank, not
-        # by guid. Two learners whose averages are equal are not meaningfully ordered,
-        # and a guid tiebreak ranked one above the other permanently, by an accident of
-        # how their identifier happened to sort.
+        # Ordered by score only: ties are resolved by competition rank below.
         cohort_query = """
             SELECT a.guid, AVG(a.proficiency) AS avg_score
             FROM assessments a
             WHERE guid IN (
-                -- The cohort follows the level the learner is working at, not the one they
-                -- guessed at sign-up, so Advance/Revert actually moves who they are ranked
-                -- against. Same COALESCE as _get_user_cefr_level, for the same reason.
+                -- The level they work at now, as in _get_user_cefr_level.
                 SELECT guid FROM users
                 WHERE COALESCE(current_cefr_level, cefr_level) = ?
             )
@@ -220,9 +212,8 @@ def get_cohort_stats(
             cefr_level=CEFRLevel(cefr_level)
         )
 
-    # Competition rank: everyone tied on score shares the best rank of the tie group
-    # (1, 2, 2, 4). Scores are compared at 6 decimal places -- far finer than the
-    # instrument resolves, so this only collapses genuine ties, not near-misses.
+    # Competition rank: ties share the best rank (1, 2, 2, 4). Rounded so float noise cannot
+    # split a tie.
     scores = {guid: round(score, 6) for guid, score in cohort_rows}
     target_score = scores.get(target_guid)
 
@@ -236,7 +227,6 @@ def get_cohort_stats(
 
     rank = 1 + sum(1 for score in scores.values() if score > target_score)
 
-    # Calculate percentile
     percentile = (cohort_size - rank) / cohort_size
 
     return ComparisonStats(
@@ -251,7 +241,6 @@ def get_cohort_stats(
 def create_user(data: CreateUserInput) -> None:
     """Insert a user row from onboarding data."""
 
-    # Format consent_timestamp as ISO 8601 string for storage
     consent_timestamp = data.consent_timestamp.isoformat()
 
     query = """
@@ -277,8 +266,7 @@ def create_user(data: CreateUserInput) -> None:
         data.app_version,
         data.gender,
         data.age_group,
-        # NULL means "not collected"; json.dumps(None) would store the string 'null',
-        # which is valid JSON but not an array, so it would trip the CHECK.
+        # json.dumps(None) would store 'null', which fails the array CHECK.
         json.dumps(
             data.native_languages) if data.native_languages is not None else None,
         json.dumps(
@@ -290,9 +278,7 @@ def create_user(data: CreateUserInput) -> None:
 
     with database() as db:
         db.execute(query, params)
-        # Seed the trail with where the learner started, in the same transaction as the
-        # user row. Without this the history begins at the first Advance/Revert and there
-        # is nothing to say what it moved away from.
+        # Start the history at the level the learner signed up with.
         db.execute(
             "INSERT INTO user_cefr_history (guid, cefr_level, source) VALUES (?, ?, ?)",
             (str(data.guid), data.finnish_self_assessment, "self_report"),
@@ -300,16 +286,9 @@ def create_user(data: CreateUserInput) -> None:
 
 
 def set_user_cefr_level(data: SetUserCEFRLevelInput) -> bool:
-    """Move the level a user is working at. Returns False when the user does not exist.
+    """Set the level a user is working at and log it. Returns False for an unknown user.
 
-    Writes `users.current_cefr_level` and appends to `user_cefr_history` in one
-    transaction. `users.cefr_level` -- the onboarding self-assessment -- is never touched:
-    see the column comment in schema.sql for why that matters.
-
-    Idempotent by construction, because the client sends a target level rather than a
-    direction: replaying the same request lands the user in the same place instead of
-    moving them twice. A repeat still appends a history row, which is the honest record --
-    the learner did press the button again.
+    `users.cefr_level`, the onboarding self-assessment, is never changed.
     """
 
     with database() as db:
@@ -329,11 +308,7 @@ def set_user_cefr_level(data: SetUserCEFRLevelInput) -> bool:
     return True
 
 
-# Two static statements rather than one built at runtime, so no part of an INSERT is
-# assembled from a value. They differ only in `processed_at`: a request that is already
-# finished is stamped by SQLite, on the same clock and in the same UTC format as every
-# other timestamp in the schema, while an unfinished one leaves it NULL for whoever
-# eventually deals with it.
+# Finished requests are stamped with `processed_at`; open ones leave it NULL.
 _INSERT_OPEN_REQUEST = """
     INSERT INTO user_requests (guid, type, status, admin_notes)
     VALUES (?, ?, ?, ?)
@@ -350,10 +325,7 @@ _PROCESSED_STATUSES = (RequestStatus.COMPLETED, RequestStatus.DENIED)
 def create_user_request(data: CreateUserRequestInput) -> int | None:
     """Insert a user data request row and return its ID.
 
-    The ID is returned rather than discarded because it is the only handle anything outside
-    this database has on the record. A deletion erases the user, so the guid stops being
-    resolvable the moment the request succeeds; the row id is what a log line, a support
-    thread or an archive audit can still refer to afterwards.
+    Logs refer to the ID, since the guid means nothing once the user is deleted.
     """
 
     query = (_INSERT_PROCESSED_REQUEST if data.status in _PROCESSED_STATUSES
@@ -389,19 +361,9 @@ def delete_user_data(data: DeleteUserDataInput) -> None:
 def create_feedback(data: CreateFeedbackInput) -> None:
     """Insert feedback, or update the learner's existing answer to the same question.
 
-    One learner answering one question about one recording is one row. The 2.0.0 client
-    sends each answer the moment it is given rather than on a submit button, so a learner
-    who taps an emoji, types a comment and then changes the emoji posts three times -- and
-    all three are the same answer at different moments, not three opinions.
-
-    The conflict target is the unique index in schema.sql. It covers only rows with an
-    assessment_id, because SQLite treats NULLs as distinct: `comparison_ui` and
-    `overall_experience` fall through to a plain insert, which is correct -- they are sent
-    once, on a button, and carry no assessment to be scoped to.
-
-    `comment` is overwritten unconditionally, including back to NULL. The client sends the
-    whole answer every time, so an absent comment means the learner cleared it, not that
-    they left it alone.
+    Only feedback with an assessment_id is updated: NULLs are distinct in the unique index,
+    so app-scoped feedback is always inserted. `comment` is overwritten even with NULL,
+    because the client sends the whole answer every time.
     """
 
     query = """
@@ -428,21 +390,6 @@ def create_feedback(data: CreateFeedbackInput) -> None:
 
     with database() as db:
         db.execute(query, params)
-
-
-def get_user(data: GetUserInput) -> bool:
-    """Check whether a user exists."""
-
-    query = """
-        SELECT 1 FROM users WHERE guid = ? LIMIT 1
-    """
-
-    params = (str(data.guid),)
-
-    with database() as db:
-        row = db.execute(query, params).fetchone()
-
-    return row is not None
 
 
 def get_user_consent(data: GetUserConsentInput) -> bool:
@@ -482,6 +429,13 @@ def _get_owned_assessment_ids(
     ).fetchall()
 
     return {row[0] for row in rows}
+
+
+def user_owns_assessment(guid: UUID, assessment_id: int) -> bool:
+    """Check whether `assessment_id` exists and belongs to `guid`."""
+
+    with database() as db:
+        return bool(_get_owned_assessment_ids(db, str(guid), {assessment_id}))
 
 
 def create_events(data: CreateEventsInput) -> CreateEventsResult:

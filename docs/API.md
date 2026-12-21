@@ -1,6 +1,6 @@
 # API reference
 
-These endpoints can be accessed at `http://<host>:<port>/api/v1/docs` when the app is running. See [Development guide](/docs/DEVELOPMENT.md) for local setup and running instructions.
+These endpoints can be accessed at `http://<host>:<port>/api/v1/docs` when the app is running in development or staging (production does not serve the docs). See [Development guide](/docs/DEVELOPMENT.md) for local setup and running instructions.
 
 ## Endpoints
 
@@ -23,15 +23,19 @@ this app does not export user data, and deletion is `DELETE /users`.
 > [!TIP]
 > Building a client app? [FRONTEND.md](./FRONTEND.md) documents every field, error and
 > call order in one place. The live contract is served at `/api/v1/docs` (Swagger UI)
-> and `/api/v1/openapi.json`.
+> and `/api/v1/openapi.json` on development and staging servers.
 
 ## Request notes
 
 - The app is served behind a `/api/v1` root path when using the reverse proxy.
-- Most write endpoints accept form data.
-- `POST /speech/assess` requires multipart form data with a `.wav` file.
+- Request bodies are JSON, except on `POST /speech/assess`, which requires multipart form
+  data with a `.wav` file.
+- The endpoints that took form data before v1.6.0 still accept it, for older apps. This is
+  deprecated and left out of the OpenAPI schema. Each such request is logged as
+  `Deprecated form body: <method> <path>`; once those lines stop, form support can be
+  removed (`app/utils/form_request.py`).
 - `DELETE /users` requires header `X-Delete-Key` (matching `SERVER_DELETE_KEY`) and
-  form field `guid`. It erases the
+  `guid` in the JSON body. It erases the
   user's row (related rows follow by FK cascade) **and** their stored recordings
   (`AUDIO_SAVE_DIR/<guid>/`). Recordings go first: if they cannot be removed the call
   fails with `500` and the user row is left in place, so the deletion stays visible and
@@ -56,7 +60,9 @@ two forms. `percentile` (0–1) and `rank` are the raw values, kept for research
 ```
 
 - `top_percent` ∈ `{1, 5, 10, 25, 50, null}` — "top N %"
-- `top_rank` ∈ `{1, 2, 3, 5, 10, 25, 50, 100, null}` — "top N"
+- `top_rank` ∈ `{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 25, 50, 100, null}`. 1–10 are the exact
+  place, "#N" (since v1.6.0; before that 5 and 10 were rounded-up buckets). 25, 50 and
+  100 are buckets, "top N".
 - `null` on either means **display nothing** for that form. Both are `null` below the
   50th percentile; `top_rank` is `null` past #100.
 

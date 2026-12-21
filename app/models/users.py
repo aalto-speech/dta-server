@@ -1,13 +1,14 @@
 from uuid import UUID
 
-from fastapi import Form
 from pydantic import BaseModel
 
 from app.models.onboarding import CEFRLevel
 
 
 class SetUserCEFRLevelRequest(BaseModel):
-    """Form payload for `PATCH /users/level`.
+    """Payload for `PATCH /users/level`.
+
+    Takes a target level, not a direction, so a retried request changes nothing.
 
     Attributes:
         guid: The user's GUID.
@@ -17,28 +18,9 @@ class SetUserCEFRLevelRequest(BaseModel):
     guid: UUID
     cefr_level: CEFRLevel
 
-    @classmethod
-    def as_form(
-        cls,
-        guid: UUID = Form(...),
-        cefr_level: CEFRLevel = Form(...),
-    ) -> "SetUserCEFRLevelRequest":
-        """Build the model from form fields.
-
-        A TARGET level, never a direction. The client's buttons say Advance and Revert, but
-        what travels is `cefr_level=A2`, so a retried or duplicated request lands the user
-        in the same place instead of moving them two steps.
-        """
-
-        return cls(guid=guid, cefr_level=cefr_level)
-
 
 class SetUserCEFRLevelResponse(BaseModel):
-    """Response for `PATCH /users/level`: the level as stored.
-
-    Returned rather than assumed so the client can settle without a second round trip,
-    though the 2.0.0 client re-reads /analytics/comparison anyway.
-    """
+    """Response for `PATCH /users/level`: the level as stored."""
 
     guid: UUID
     cefr_level: CEFRLevel

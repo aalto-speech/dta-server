@@ -4,9 +4,9 @@ from typing import Any
 
 from fastapi import Request, Response
 from fastapi.routing import APIRoute
-from starlette.types import Message
 
 from app.error_handlers import AppError, ErrorType
+from app.utils.request_body import replace_body
 
 # Matches Caddy's cap on uncompressed bodies.
 MAX_DECOMPRESSED_BODY_BYTES = 10 * 1024 * 1024
@@ -76,18 +76,7 @@ async def decode_request(request: Request) -> Request:
             message=f"Unsupported Content-Encoding '{encoding}': send gzip or no encoding.",
         )
 
-    body = decompress_gzip(await request.body())
-    delivered = False
-
-    async def receive() -> Message:
-        nonlocal delivered
-        if not delivered:
-            delivered = True
-            return {"type": "http.request", "body": body, "more_body": False}
-        # Later messages, such as a disconnect, come from the server.
-        return await request.receive()
-
-    return Request(request.scope, receive)
+    return replace_body(request, decompress_gzip(await request.body()))
 
 
 class GzipRequestRoute(APIRoute):

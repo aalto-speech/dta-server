@@ -1,6 +1,5 @@
 # pylint: disable=redefined-outer-name
 
-import asyncio
 import sqlite3
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -40,8 +39,7 @@ def test_request_user_route_is_gone(client: TestClient):
         "/request/user", data={"guid": str(uuid4()), "type": "delete"})
 
     assert response.status_code == 404
-    assert not any(getattr(route, "path", None) == "/request/user"
-                   for route in app.routes)
+    assert "/request/user" not in app.openapi()["paths"]
 
 
 def _record_nothing(recorded: dict):
@@ -85,7 +83,7 @@ def test_delete_users_handler_calls_delete_user_data(
     )
 
     request_model = DeleteUserRequest(delete_key="valid-admin-key", guid=uuid4())
-    response = asyncio.run(delete_users(request_model))
+    response = delete_users(request_model)
 
     assert response.status_code == 204
     assert called == {

@@ -11,7 +11,71 @@ This quick guide describes the recommended process for updating the DigiTala in 
 > For the full picture of how changes travel from `dev` to staging to production,
 > see the [Workflow guide](/docs/WORKFLOW.md).
 
-## Updating the DTA Server
+## Quick update (recommended)
+
+One command updates everything: images, database schema and (optionally) config files.
+
+```bash
+ssh -i ~/.ssh/keyname.pem <user>@<floating-ip>
+~/dta/update.sh
+```
+
+> [!NOTE]
+> `update.sh` is supported for updating to releases **after v1.5.1**, from v1.5.1 or later.
+> Older versions may work but are not guaranteed; for those, use the
+> [manual steps](#updating-the-dta-server-manually) and [migrations](#schema-changes).
+
+It works the same on staging and production (the tag comes from `DTA_TAG` in
+`~/.config/dta/env`) and does, in order:
+
+1. pulls both images **while the stack keeps running**, and stops right there with
+   "Nothing to update" if the stack is up and its containers already use them. It checks
+   the containers, not what was pulled before, so if a run fails partway, running it
+   again finishes the update;
+2. compares `Caddyfile`, `compose.yaml`, `dta-compose.service` and itself with the
+   versions in the release it just pulled, and tells you which differ;
+3. fetches the release's migration scripts, stops the stack, and runs every
+   `scripts/dta_production/migrate_v*.py` in version order. They are idempotent, so the
+   ones already applied print "nothing to do", and each one backs up the database before
+   changing it;
+4. starts the stack and checks the app answers directly and through Caddy, and shows
+   whether the scorer has loaded (on a CPU staging host it is normal for it to still
+   be loading);
+5. removes the images it replaced to free disk.
+
+| Option         | What it does                                                                                                                             |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `--config`     | Also update the config files: shows each file's diff and asks before replacing it, keeping the old one as `<file>.bak`.                  |
+| `--force`      | Restart and run the migrations even when the images did not change.                                                                      |
+| `--yes`        | Do not ask for confirmation (diffs are still printed).                                                                                   |
+
+> [!WARNING]
+> Production's `compose.yaml` is edited by hand to give the scorer the GPU
+> (`devices: [nvidia.com/gpu=all]`). It therefore always shows as "differs", and
+> `--config` warns you before replacing it. If you do replace it, re-add the GPU lines
+> (see [SETUP.md](./SETUP.md#gpu-runtime-production-only)).
+
+If a migration fails, the script leaves the stack **stopped** so the app does not run on a
+half-migrated schema; the backup is next to the database. If the app does not come up,
+the script prints the commands to go back to the previous images.
+
+The script does not update the model weights (see below). On a GPU host, it also does not
+run the scorer `selftest.py` that a release with GPU-relevant changes needs before going
+live (see [WORKFLOW.md](./WORKFLOW.md#the-production-gpu-is-pascal)).
+
+Servers set up before the script existed can fetch it once:
+
+```bash
+cd ~/dta
+curl -fsSLO https://raw.githubusercontent.com/aalto-speech/dta-server/refs/heads/main/scripts/update.sh
+chmod +x update.sh
+```
+
+After that, `~/dta/update.sh --config` keeps it up to date along with the other files.
+
+## Updating the DTA Server manually
+
+The steps below are what `update.sh` automates. Use them when you need finer control.
 
 The deployment consists of **two images that move together**: the app
 (`ghcr.io/aalto-speech/dta-server`) and the speech scorer
@@ -125,7 +189,7 @@ compose project name.)
 
 ## Updating the Configuration Files
 
-The configuration files (`Caddyfile`, `compose.yaml`, `dta-compose.service`, etc.) are only fetched during the initial setup (with the `setup.sh` script), so there is no set plan for updating the files. However, you can update them by re-fetching them with `curl`.
+`~/dta/update.sh --config` updates the configuration files (`Caddyfile`, `compose.yaml`, `dta-compose.service` and the script itself), as described in [Quick update](#quick-update-recommended). To update them by hand instead, re-fetch them with `curl`:
 
 1. Connect to the server.
 2. Go to the `dta` directory:

@@ -327,3 +327,21 @@ def test_validate_audio_contents_accepts_8bit_zero_bytes(tmp_path: Path) -> None
 
     # should not raise
     audio.validate_audio_contents(p)
+
+
+@pytest.mark.parametrize("validate", [
+    audio.validate_wav_structure,
+    audio.validate_audio_duration,
+    audio.validate_audio_contents,
+])
+def test_validators_reject_a_wav_cut_off_mid_header(tmp_path: Path, validate) -> None:
+    """`wave` raises EOFError here, not wave.Error."""
+
+    path = tmp_path / "truncated.wav"
+    path.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00")
+
+    with pytest.raises(AppError) as excinfo:
+        validate(path)
+
+    assert excinfo.value.status_code == 400
+    assert excinfo.value.error_type == ErrorType.BAD_REQUEST

@@ -3,6 +3,7 @@ import os
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import TypedDict
 
 from dotenv import load_dotenv
 
@@ -40,6 +41,10 @@ class Settings:  # pylint: disable=too-many-instance-attributes
         server_delete_key: Key that authorises DELETE /users, required in production.
         min_cohort_size: Minimum number of users required in a cohort for analytics to be returned.
         min_user_assessments: Minimum number of assessments a user must have for comparison analytics.
+        asa_url: Base URL of the inference service.
+        asa_timeout: Seconds to wait for one scoring call.
+        server_version: The release this build belongs to.
+        rate_limit_enabled: Whether rate limits are enforced. Off by default in tests.
     """
 
     env: AppEnv
@@ -53,6 +58,25 @@ class Settings:  # pylint: disable=too-many-instance-attributes
     asa_url: str
     asa_timeout: float
     server_version: str
+    rate_limit_enabled: bool
+
+
+def _parse_bool_env(name: str, default: bool) -> bool:
+    raw_value = os.getenv(name)
+    if raw_value is None or raw_value.strip() == "":
+        return default
+
+    normalized = raw_value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+
+    logger.warning(
+        "Environment variable %s has invalid value %r (not a boolean). Using default %s.",
+        name, raw_value, default,
+    )
+    return default
 
 
 def _parse_app_env() -> AppEnv:
@@ -60,8 +84,7 @@ def _parse_app_env() -> AppEnv:
     try:
         return AppEnv(raw_env)
     except ValueError as err:
-        # Fail loudly: a typo like APP_ENV=stagin would otherwise silently run a
-        # development configuration (local ./development.db) inside the container.
+        # A typo must not silently run a development configuration.
         valid = ", ".join(member.value for member in AppEnv)
         raise RuntimeError(
             f"Unknown APP_ENV {raw_env!r}; expected one of: {valid}") from err
@@ -156,11 +179,8 @@ def _build_settings() -> Settings:
     _create_directory(logs_save_dir)
     log_level = os.getenv("LOG_LEVEL", "WARNING").strip().upper()
 
-    # Renamed from ADMIN_API_KEY in v1.2.0: it authorises exactly one endpoint,
-    # DELETE /users, and calling it "admin" invited it being confused with the app's
-    # own key. The old name is still honoured so a server deployed from a stale env
-    # file can still erase data -- refusing a GDPR deletion over a variable name would
-    # be the worse failure. Drop the fallback once both servers are on the new name.
+    # ADMIN_API_KEY is the pre-v1.2.0 name, still read so a stale env file cannot block a
+    # GDPR deletion. Drop it once both servers use the new name.
     server_delete_key = os.getenv("SERVER_DELETE_KEY", "")
     legacy_delete_key = os.getenv("ADMIN_API_KEY", "")
     if not server_delete_key and legacy_delete_key:
@@ -179,9 +199,11 @@ def _build_settings() -> Settings:
     if env == AppEnv.PRODUCTION and not server_delete_key:
         raise RuntimeError("SERVER_DELETE_KEY must be set in production")
 
-    # Baked into the image at build time by the CD workflow (release tag on releases,
-    # staging-<sha> on dev pushes). The default marks a build outside CI.
+    # Baked into the image by CI; the default marks a build outside it.
     server_version = os.getenv("DTA_SERVER_VERSION", "0.0.0-dev").strip() or "0.0.0-dev"
+
+    rate_limit_enabled = _parse_bool_env(
+        "RATE_LIMIT_ENABLED", default=env != AppEnv.TEST)
 
     return Settings(
         env=env,
@@ -195,7 +217,27 @@ def _build_settings() -> Settings:
         asa_url=asa_url,
         asa_timeout=asa_timeout,
         server_version=server_version,
+        rate_limit_enabled=rate_limit_enabled,
     )
 
 
 SETTINGS = _build_settings()
+
+
+class ApiDocsUrls(TypedDict):
+    """FastAPI's docs and schema URL arguments."""
+
+    docs_url: str | None
+    redoc_url: str | None
+    openapi_url: str | None
+
+
+def api_docs_urls(env: AppEnv) -> ApiDocsUrls:
+    """Docs and schema URLs; None in production so the API map is not public."""
+
+    public = env != AppEnv.PRODUCTION
+    return {
+        "docs_url": "/docs" if public else None,
+        "redoc_url": "/redoc" if public else None,
+        "openapi_url": "/openapi.json" if public else None,
+    }

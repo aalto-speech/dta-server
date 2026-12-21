@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [dev]
+    branches: [dev, "[0-9]+.[0-9]+.[0-9]+"]
   pull_request:
-    branches: [dev, main]
+    branches: [dev, main, "[0-9]+.[0-9]+.[0-9]+"]
   release:
     types: [published]
   workflow_dispatch:
@@ -59,7 +59,8 @@ jobs:
   trigger-cd:
     name: Trigger Deployment
     needs: lint-and-test
-    if: ${{ (github.event_name == 'push' && github.ref_name == 'dev') || (github.event_name == 'release' && github.event.release.target_commitish == 'main') || (github.event_name == 'workflow_dispatch' && github.ref_name == 'dev') }}
+    # Pushes are already limited to `dev` and version branches by `on.push.branches` above.
+    if: ${{ github.event_name == 'push' || (github.event_name == 'release' && github.event.release.target_commitish == 'main') || (github.event_name == 'workflow_dispatch' && github.ref_name == 'dev') }}
     uses: ./.github/workflows/cd.yaml
     permissions:
       contents: read

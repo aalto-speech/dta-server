@@ -4,7 +4,7 @@ import logging
 import sqlite3
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Form, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
@@ -234,3 +234,63 @@ def test_request_validation_error_mapping(client: TestClient) -> None:
     assert payload["detail"]["message"] == "Invalid request payload"
     assert isinstance(payload["detail"]["errors"], list)
     assert payload["detail"]["errors"]
+
+
+def test_request_validation_error_does_not_echo_the_input(client: TestClient) -> None:
+    """A 422 names the field and the problem, never the value the client sent."""
+
+    sent = "x" * 10_000
+    response = client.post("/validation-error", json={"count": sent})
+
+    assert response.status_code == 422
+    errors = response.json()["detail"]["errors"]
+    assert errors
+    for error in errors:
+        assert "input" not in error
+        assert "loc" in error and "type" in error
+    assert sent not in response.text
+
+
+def test_unknown_route_uses_the_error_envelope(client: TestClient) -> None:
+    """Errors raised by the router use the envelope too."""
+
+    response = client.get("/no-such-route")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": {"type": "HTTP_ERROR", "message": "Not Found"}}
+
+
+def test_wrong_method_uses_the_error_envelope_and_keeps_allow(client: TestClient) -> None:
+    """A 405 must still say which methods the route accepts."""
+
+    response = client.get("/validation-error")
+
+    assert response.status_code == 405
+    assert response.json() == {
+        "detail": {"type": "HTTP_ERROR", "message": "Method Not Allowed"}}
+    assert response.headers["Allow"] == "POST"
+
+
+def test_unrouted_requests_are_not_logged_as_warnings(
+    client: TestClient, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Unrouted requests are not rate limited, so they must not fill the log."""
+
+    with caplog.at_level(logging.INFO, logger="test.error_handlers"):
+        client.get("/no-such-route")
+
+    assert not caplog.records
+
+
+def test_malformed_multipart_uses_the_error_envelope(app: FastAPI, client: TestClient) -> None:
+    """Errors raised by the form parser use the envelope too."""
+
+    @app.post("/form")
+    async def form_route(name: str = Form()) -> str:
+        return name
+
+    response = client.post(
+        "/form", content=b"garbage", headers={"Content-Type": "multipart/form-data"})
+
+    assert response.status_code == 400
+    assert response.json()["detail"]["type"] == "HTTP_ERROR"
