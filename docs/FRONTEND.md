@@ -124,7 +124,7 @@ same network (a classroom, a mobile carrier) share only the per-address limits. 
 | --- | --- |
 | Any request, per IP address | 600 per minute |
 | `POST /onboarding`, per IP address | 60 per hour |
-| `POST /speech/assess`, per IP address | 120 per 10 minutes |
+| `POST /speech/assess`, per IP address | 200 per 10 minutes |
 | `POST /speech/assess`, per user | 20 per 10 minutes |
 | `POST /feedback`, per user | 120 per 10 minutes |
 | `POST /events`, per user | 120 per 10 minutes |

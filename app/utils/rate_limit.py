@@ -36,8 +36,9 @@ GLOBAL_PER_IP = RateLimit("global_ip", limit=600, window_seconds=60)
 # New accounts: room for a classroom, not for a script.
 ONBOARDING_PER_IP = RateLimit("onboarding_ip", limit=60, window_seconds=3600)
 
-# Recordings: up to 10 MB each, plus serialised GPU time.
-SPEECH_PER_IP = RateLimit("speech_ip", limit=120, window_seconds=600)
+# Recordings: up to 10 MB each, plus serialised GPU time. Per IP, room for a class of 30 on
+# one network, each recording about every 2 minutes (150 per 10 minutes).
+SPEECH_PER_IP = RateLimit("speech_ip", limit=200, window_seconds=600)
 SPEECH_PER_USER = RateLimit("speech_user", limit=20, window_seconds=600)
 
 # Well above normal use (feedback is sent per change, events in batches).
