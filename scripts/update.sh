@@ -261,6 +261,12 @@ if [[ ${#CHANGED_CONFIG[@]} -gt 0 && "${UPDATE_CONFIG}" == 1 ]]; then
       warn "If you replace it, re-add 'devices: [nvidia.com/gpu=all]' to the inference service"
       warn "(docs/SETUP.md, 'GPU runtime') or production scoring will run on the CPU / fail."
     fi
+    if [[ "${repo_path}" == "compose.yaml" ]] && grep -q '^[^#]*network_mode: host' "${local_path}" 2>/dev/null &&
+      ! grep -q '^[^#]*network_mode: host' "${remote}"; then
+      warn "The current compose.yaml runs Caddy on the host network and the release version does not."
+      warn "If you replace it, re-apply that setup (docs/SETUP.md, 'Client addresses') or Caddy"
+      warn "sees every client as one address and the per-IP rate limits count everyone together."
+    fi
     if confirm "Replace ${local_path}?"; then
       [[ -f "${local_path}" ]] && cp -p "${local_path}" "${local_path}.bak"
       mkdir -p "$(dirname "${local_path}")"
@@ -275,6 +281,26 @@ if [[ ${#CHANGED_CONFIG[@]} -gt 0 && "${UPDATE_CONFIG}" == 1 ]]; then
   done
 elif [[ ${#CHANGED_CONFIG[@]} -gt 0 ]]; then
   info "Not changing them. Re-run with --config to review the diffs and update."
+fi
+
+# Without this key the app runs normally, so a missing one would only be noticed when a
+# deletion request cannot be fulfilled. Releases before v1.7.0 do not use it.
+uses_maintainer_key() { grep -qs '^[^#]*MAINTAINER_DELETE_KEY' "$1"; }
+LOCAL_COMPOSE="$(config_local_path compose.yaml)"
+KEY_PROBLEMS=()
+if uses_maintainer_key "${LOCAL_COMPOSE}" || uses_maintainer_key "${TMP_DIR}/config.compose.yaml"; then
+  # Only whether it has a value: the key itself is never printed.
+  if ! grep -Eq "^[[:space:]]*MAINTAINER_DELETE_KEY=[\"']?[^\"'[:space:]]" "${ENV_FILE}"; then
+    KEY_PROBLEMS+=("not set in ${ENV_FILE}")
+  fi
+  if ! uses_maintainer_key "${LOCAL_COMPOSE}"; then
+    KEY_PROBLEMS+=("not passed to the app in ${LOCAL_COMPOSE}")
+  fi
+fi
+if [[ ${#KEY_PROBLEMS[@]} -gt 0 ]]; then
+  for problem in "${KEY_PROBLEMS[@]}"; do warn "MAINTAINER_DELETE_KEY is ${problem}"; done
+  info "Until it is, maintainers cannot delete users who have a confirmed token."
+  info "See v1.7.0 under 'Schema changes' in docs/UPDATING.md, then re-run with --force."
 fi
 
 if [[ "${UPDATE_NEEDED}" == 0 && "${CONFIG_APPLIED}" == 0 && "${FORCE}" == 0 ]]; then

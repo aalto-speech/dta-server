@@ -47,7 +47,8 @@ Environment overrides:
   Application (saved in env file for compose.yaml):
     APP_ENV=           Application environment (default: development)
     DATABASE=          Absolute path to the application database (default: /data/dta.db)
-    SERVER_DELETE_KEY= Key authorising DELETE /users (default: empty, must be set in production environment)
+    MAINTAINER_DELETE_KEY= Key authorising DELETE /users for any user, never put in an app (default: empty, set it in production)
+    SERVER_DELETE_KEY= Key inside apps from before v1.7.0, for users without a token (default: empty)
 EOF
 }
 
@@ -150,6 +151,7 @@ UPSTREAM=${UPSTREAM:-dta:8000}
 # Environment variables for the application
 APP_ENV=${APP_ENV:-development}
 DATABASE=${DATABASE:-/data/dta.db}
+MAINTAINER_DELETE_KEY=${MAINTAINER_DELETE_KEY:-}
 # Pre-v1.2.0 name ADMIN_API_KEY is still accepted by the app; new installs use this one.
 SERVER_DELETE_KEY=${SERVER_DELETE_KEY:-}
 
@@ -560,6 +562,7 @@ DATABASE=${DATABASE:-}
 AUDIO_SAVE_DIR=${AUDIO_SAVE_DIR:-}
 LOGS_SAVE_DIR=${LOGS_SAVE_DIR:-}
 LOG_LEVEL=${LOG_LEVEL:-}
+MAINTAINER_DELETE_KEY=${MAINTAINER_DELETE_KEY:-}
 SERVER_DELETE_KEY=${SERVER_DELETE_KEY:-}
 MIN_COHORT_SIZE=${MIN_COHORT_SIZE:-}
 MIN_USER_ASSESSMENTS=${MIN_USER_ASSESSMENTS:-}

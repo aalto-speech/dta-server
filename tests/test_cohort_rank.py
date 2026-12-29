@@ -56,6 +56,7 @@ def _learner(db, score: float, guid: str | None = None) -> str:
     value = guid or str(uuid4())
     db.create_user(CreateUserInput(
         guid=value,
+        token_hash="hash",
         consent_accepted=True,
         consent_timestamp=datetime.now(timezone.utc),
         finnish_self_assessment="A2",

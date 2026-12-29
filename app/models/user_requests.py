@@ -2,8 +2,10 @@ from enum import StrEnum
 from typing import Annotated, Self
 from uuid import UUID
 
-from fastapi import Body, Header
+from fastapi import Body, Depends, Header
 from pydantic import BaseModel
+
+from app.models.user_tokens import bearer_token
 
 
 class RequestType(StrEnum):
@@ -30,25 +32,28 @@ class RequestStatus(StrEnum):
 
 
 class DeleteUserRequest(BaseModel):
-    """Maintainer delete-user request payload.
+    """Delete-user request payload, authorised by the user's token or by a delete key.
 
     Attributes:
-        delete_key: The server's SERVER_DELETE_KEY.
         guid: The user's GUID.
+        token: The user's own token. When present, the delete key is ignored.
+        delete_key: MAINTAINER_DELETE_KEY, or SERVER_DELETE_KEY from older apps.
     """
 
-    delete_key: str
     guid: UUID
+    token: str | None = None
+    delete_key: str | None = None
 
     @classmethod
     def from_request(
         cls,
-        x_delete_key: Annotated[str, Header(alias="X-Delete-Key")],
+        token: Annotated[str | None, Depends(bearer_token)],
         guid: Annotated[UUID, Body(embed=True)],
+        x_delete_key: Annotated[str | None, Header(alias="X-Delete-Key")] = None,
     ) -> Self:
-        """Build the model from the JSON body and a header."""
+        """Build the model from the JSON body and the headers."""
 
-        return cls(guid=guid, delete_key=x_delete_key)
+        return cls(guid=guid, token=token, delete_key=x_delete_key)
 
 
 class CreateUserRequestInput(BaseModel):

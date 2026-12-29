@@ -26,6 +26,11 @@ from app.models.speech_assessment import (
 )
 from app.models.status import PingResponse, StatusResponse
 from app.models.user_requests import DeleteUserRequest
+from app.models.user_tokens import (
+    ConfirmUserTokenRequest,
+    IssueUserTokenRequest,
+    UserTokenResponse,
+)
 from app.models.users import SetUserCEFRLevelRequest, SetUserCEFRLevelResponse
 from app.services.admin_service import delete_user
 from app.services.analytics_service import get_comparison
@@ -33,6 +38,7 @@ from app.services.event_service import record_events
 from app.services.feedback_service import record_feedback
 from app.services.onboarding_service import create_onboarding_user
 from app.services.speech_assessment_service import assess_speech_request
+from app.services.token_service import confirm_token, issue_token
 from app.services.user_service import update_user_cefr_level
 from app.utils import rate_limit
 from app.utils.form_request import FormCompatRoute
@@ -212,11 +218,11 @@ async def assess_speech(
 @json_router.post(
     "/onboarding",
     status_code=201,
-    response_class=Response,
+    response_model=UserTokenResponse,
     responses={409: ERROR_RESPONSE, 503: ERROR_RESPONSE},
     dependencies=[Depends(rate_limit.per_ip(rate_limit.ONBOARDING_PER_IP))],
 )
-def onboarding(data: OnboardingRequest) -> Response:
+def onboarding(data: OnboardingRequest) -> JSONResponse:
     """Create a new user from the onboarding answers.
 
     Only `guid`, `consent_accepted`, `consent_timestamp` and `finnish_self_assessment` are
@@ -227,10 +233,53 @@ def onboarding(data: OnboardingRequest) -> Response:
         data: Onboarding payload containing profile and language background fields.
 
     Returns:
-        Response: 201 when the user is created.
+        JSONResponse: 201 with the user's token, which the app must store and confirm.
     """
 
     return create_onboarding_user(data)
+
+
+@app.post(
+    "/users/token",
+    status_code=201,
+    response_model=UserTokenResponse,
+    responses={404: ERROR_RESPONSE, 409: ERROR_RESPONSE, 503: ERROR_RESPONSE},
+    dependencies=[Depends(rate_limit.per_ip(rate_limit.TOKEN_PER_IP))],
+)
+def create_token(data: IssueUserTokenRequest) -> JSONResponse:
+    """Issue a token to a user from before tokens existed, or whose token never arrived.
+
+    Works until a token is confirmed, and each call replaces the previous token.
+
+    Args:
+        data: The user to issue a token to.
+
+    Returns:
+        JSONResponse: 201 with the token.
+    """
+
+    return issue_token(data)
+
+
+@app.post(
+    "/users/token/confirm",
+    status_code=204,
+    responses={403: ERROR_RESPONSE, 503: ERROR_RESPONSE},
+    dependencies=[Depends(rate_limit.per_ip(rate_limit.TOKEN_PER_IP))],
+)
+def confirm_user_token(
+    data: Annotated[ConfirmUserTokenRequest, Depends(ConfirmUserTokenRequest.from_request)],
+) -> Response:
+    """Confirm that the app has stored its token, sent as `Authorization: Bearer <token>`.
+
+    Args:
+        data: The user, and the token the app holds.
+
+    Returns:
+        Response: 204 when the token is confirmed. Safe to repeat.
+    """
+
+    return confirm_token(data)
 
 
 # Not `PATCH /users`, where a client that mixes up the verb would erase the account.
@@ -267,8 +316,11 @@ def delete_users(
 ) -> Response:
     """Delete all persisted data for a user.
 
+    Send the user's token as `Authorization: Bearer <token>`. `X-Delete-Key` is for
+    maintainers, and for apps from before v1.7.0.
+
     Args:
-        data: Delete payload containing target GUID and admin API key.
+        data: Delete payload containing the target GUID and what authorises it.
 
     Returns:
         Response: 204 when deletion succeeds.

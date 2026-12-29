@@ -66,6 +66,9 @@ rather than a keystroke log. `created_at` is when they first answered, `updated_
 they settled. Rows for `comparison_ui` / `overall_experience` carry no `assessment_id` and
 are not deduplicated.
 
+`user_tokens` arrived in v1.7.0: a hash of each user's access token. It is not research data,
+so `export_server_data.sh` leaves it out by default.
+
 `user_events` arrived in v1.5.0: one row per in-app behaviour event from `POST /events`,
 such as a panel or modal opened or closed, a mic button tap, how far a panel was scrolled,
 or an assessment session starting or ending. [USER_EVENTS.md](./USER_EVENTS.md) lists every

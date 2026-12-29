@@ -46,6 +46,7 @@ def guid(db):
     value = str(uuid4())
     db.create_user(CreateUserInput(
         guid=value,
+        token_hash="hash",
         consent_accepted=True,
         consent_timestamp=datetime.now(timezone.utc),
         finnish_self_assessment="A1",

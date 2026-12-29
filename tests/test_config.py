@@ -48,6 +48,21 @@ def test_production_requires_a_delete_key(monkeypatch: pytest.MonkeyPatch, tmp_p
     monkeypatch.setenv("LOGS_SAVE_DIR", str(tmp_path / "logs"))
     monkeypatch.delenv("SERVER_DELETE_KEY", raising=False)
     monkeypatch.delenv("ADMIN_API_KEY", raising=False)
+    monkeypatch.delenv("MAINTAINER_DELETE_KEY", raising=False)
 
     with pytest.raises(RuntimeError, match="SERVER_DELETE_KEY"):
+        _build_settings()
+
+    # Either key will do, so that SERVER_DELETE_KEY can be retired with the older apps.
+    monkeypatch.setenv("MAINTAINER_DELETE_KEY", "maintainer-key")
+    assert _build_settings().maintainer_delete_key == "maintainer-key"
+
+
+def test_maintainer_key_must_not_be_the_shipped_one(monkeypatch: pytest.MonkeyPatch):
+    """Reusing the key would give everyone with an older app a maintainer's access."""
+
+    monkeypatch.setenv("SERVER_DELETE_KEY", "same-key")
+    monkeypatch.setenv("MAINTAINER_DELETE_KEY", "same-key")
+
+    with pytest.raises(RuntimeError, match="must differ"):
         _build_settings()

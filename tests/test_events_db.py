@@ -50,6 +50,7 @@ def _add_user(db) -> str:
     guid = str(uuid4())
     db.create_user(CreateUserInput(
         guid=guid,
+        token_hash="hash",
         consent_accepted=True,
         consent_timestamp=datetime.now(timezone.utc),
         finnish_self_assessment="A1",

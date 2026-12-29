@@ -3,7 +3,7 @@ import sqlite3
 
 from fastapi.responses import Response
 
-from app.db import create_user_request, delete_user_data
+from app.db import create_user_request, delete_user_data, user_exists
 from app.error_handlers import AppError, ErrorType
 from app.models.user_requests import (
     CreateUserRequestInput,
@@ -20,31 +20,39 @@ logger = get_logger(__name__)
 
 
 def delete_user(data: DeleteUserRequest) -> Response:
-    """Delete all user data after validating admin access, and record that it happened.
+    """Delete all user data after validating access, and record that it happened.
 
     The record in `user_requests` is all that survives. It tells holders of earlier exports
     which GUIDs they may no longer use.
 
     Args:
-        data: Delete payload containing target GUID and admin API key.
+        data: Delete payload containing the target GUID and what authorises it.
 
     Returns:
-        Response: 204 when deletion succeeds.
+        Response: 204 when deletion succeeds, or when a token's user is already gone.
 
     Raises:
-        AppError: 500 if the recordings cannot be removed, or if the deletion cannot be
-            recorded. Either way the user row is left in place, so the deletion stays
-            visibly outstanding and can be retried.
+        AppError: 403 if the token or key does not authorise it. 500 if the recordings cannot
+            be removed, or if the deletion cannot be recorded. On a 500 the user row is left
+            in place, so the deletion stays visibly outstanding and can be retried.
     """
 
+    # The token went with the user, so a retry after a lost 204 can no longer be verified. A 403
+    # would tell the client that the data is still here. Nothing is recorded, because nobody
+    # has been authorised.
+    if data.token is not None and not user_exists(data.guid):
+        logger.info("Nothing to delete for user %s", data.guid)
+        return Response(status_code=204)
+
     try:
-        auth.validate_delete_access(data.delete_key)
+        auth.validate_delete_access(data)
     except AppError:
         # Log the guid: the client wipes its copy either way, so this is the only trace of whose
         # deletion was refused.
         logger.warning(
-            "DELETION REJECTED for guid=%s: the delete key did not match. This cannot "
-            "succeed on retry -- check the client build's key against SERVER_DELETE_KEY.",
+            "DELETION REJECTED for guid=%s: the token or delete key was not accepted. This "
+            "cannot succeed on retry -- if the user asked for it, erase them with "
+            "MAINTAINER_DELETE_KEY.",
             data.guid,
         )
         raise
@@ -97,7 +105,7 @@ def delete_user(data: DeleteUserRequest) -> Response:
     delete_user_data(DeleteUserDataInput(guid=data.guid))
     # The request id ties this line to `user_requests` once the guid is gone.
     logger.info(
-        "Admin deleted all data for user: %s (%d recording(s) removed, user_requests.id=%s)",
+        "Deleted all data for user: %s (%d recording(s) removed, user_requests.id=%s)",
         data.guid,
         removed,
         request_id,

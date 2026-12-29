@@ -15,7 +15,9 @@ These endpoints can be accessed at `http://<host>:<port>/api/v1/docs` when the a
 - `POST /speech/assess`: WAV upload and speech scoring.
 - `POST /onboarding`: create a user from onboarding data.
 - `PATCH /users/level`: move the CEFR level a user is working at.
-- `DELETE /users`: user deletion, requires `X-Delete-Key`.
+- `POST /users/token`: issue a user's token (since v1.7.0) — see [User tokens](#user-tokens).
+- `POST /users/token/confirm`: confirm that the app has stored its token.
+- `DELETE /users`: user deletion, requires the user's token or a delete key.
 
 `POST /request/user` was removed in v1.3.0. It took a `type` of `delete` or `export`;
 this app does not export user data, and deletion is `DELETE /users`.
@@ -34,8 +36,13 @@ this app does not export user data, and deletion is `DELETE /users`.
   deprecated and left out of the OpenAPI schema. Each such request is logged as
   `Deprecated form body: <method> <path>`; once those lines stop, form support can be
   removed (`app/utils/form_request.py`).
-- `DELETE /users` requires header `X-Delete-Key` (matching `SERVER_DELETE_KEY`) and
-  `guid` in the JSON body. It erases the
+- `DELETE /users` takes `guid` in the JSON body, and is authorised by one of (since v1.7.0):
+  - `Authorization: Bearer <token>`, the user's own token;
+  - `X-Delete-Key: <MAINTAINER_DELETE_KEY>`, which deletes any user;
+  - `X-Delete-Key: <SERVER_DELETE_KEY>`, the key inside older apps, which only deletes users
+    without a confirmed token.
+
+  With a token, the key is ignored. It erases the
   user's row (related rows follow by FK cascade) **and** their stored recordings
   (`AUDIO_SAVE_DIR/<guid>/`). Recordings go first: if they cannot be removed the call
   fails with `500` and the user row is left in place, so the deletion stays visible and
@@ -48,6 +55,35 @@ this app does not export user data, and deletion is `DELETE /users`.
   `500` and nothing is deleted — a deletion nobody can prove happened is worse than one
   that has to be retried. The row is what identifies that GUID's data in archive copies
   taken before the request; it carries no other field from the user.
+
+## User tokens
+
+Since v1.7.0 each user has their own token, which authorises deleting that user and nobody
+else. The server stores only its SHA-256 hash, in `user_tokens`.
+
+1. `POST /onboarding` returns the first token. `POST /users/token` issues one to users from
+   before v1.7.0, or when a reply was lost.
+2. `POST /users/token/confirm` tells the server that the app has stored it.
+
+Confirming is what switches a user over: until then the token can be replaced and
+`SERVER_DELETE_KEY` still deletes them. Older apps ignore the token from onboarding, so
+without this step their users could no longer delete themselves.
+
+> [!IMPORTANT]
+> `POST /users/token` needs only the GUID. Until a user has confirmed a token, someone else
+> who knows their GUID can claim it, and then delete the user.
+
+**A user who lost a confirmed token** (cleared app data, say) cannot get a new one. Delete
+them on request with `MAINTAINER_DELETE_KEY`:
+
+```bash
+curl -X DELETE https://<domain>/api/v1/users \
+  -H "X-Delete-Key: $MAINTAINER_DELETE_KEY" \
+  -H "Content-Type: application/json" -d '{"guid": "<guid>"}'
+```
+
+**Retiring `SERVER_DELETE_KEY`:** unset it once apps older than the token release are gone.
+Until then keep it unchanged: those apps give up on a deletion after two 403s.
 
 ## Cohort position
 

@@ -172,6 +172,18 @@ CREATE TABLE
     FOREIGN KEY (guid) REFERENCES users (guid) ON DELETE CASCADE
   );
 
+-- Each user's access token. Not a column of `users`, so that exports of `users` do not carry it.
+CREATE TABLE
+  IF NOT EXISTS user_tokens (
+    guid TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL, -- hex SHA-256, never the token itself
+    -- When the client proved it holds the token. Until then the token can be replaced, and
+    -- SERVER_DELETE_KEY still deletes the user, for app versions that know nothing of tokens.
+    confirmed_at TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (guid) REFERENCES users (guid) ON DELETE CASCADE
+  );
+
 -- In-app behaviour events for POST /events. Only validated values are stored.
 -- No CHECK on `name`: it is validated in app/models/events.py, so new events need no
 -- migration. Erased with the user by the cascade.

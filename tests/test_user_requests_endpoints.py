@@ -91,7 +91,7 @@ def test_delete_users_handler_calls_delete_user_data(
     }
     assert logged == [
         (
-            "Admin deleted all data for user: %s "
+            "Deleted all data for user: %s "
             "(%d recording(s) removed, user_requests.id=%s)",
             (request_model.guid, 0, 99),
         ),
@@ -138,7 +138,7 @@ def test_delete_users_endpoint_accepts_valid_payload(
     }
     assert logged == [
         (
-            "Admin deleted all data for user: %s "
+            "Deleted all data for user: %s "
             "(%d recording(s) removed, user_requests.id=%s)",
             (UUID(payload["guid"]), 0, 99),
         ),
@@ -151,8 +151,8 @@ def test_delete_users_endpoint_rejects_invalid_api_key(
 ):
     """Test /users returns 403 for invalid API key."""
 
-    def _fake_validate_delete_access(key: str):
-        if key != "valid-admin-key":
+    def _fake_validate_delete_access(data):
+        if data.delete_key != "valid-admin-key":
             raise AppError(
                 status_code=403,
                 error_type=ErrorType.INVALID_API_KEY,
@@ -179,12 +179,12 @@ def test_delete_users_endpoint_rejects_invalid_api_key(
 
 
 def test_delete_users_endpoint_rejects_missing_api_key_header(client: TestClient):
-    """Test /users returns 422 when X-Delete-Key header is missing."""
+    """Test /users returns 403 with neither a token nor a delete key."""
 
     response = client.request(
         "DELETE", "/users", data=_valid_delete_users_form_data())
 
-    assert response.status_code == 422
+    assert response.status_code == 403
 
 
 def test_delete_users_endpoint_rejects_invalid_guid(

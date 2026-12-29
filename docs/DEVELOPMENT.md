@@ -90,7 +90,8 @@ fastapi run app/main.py --host 0.0.0.0 --port 8000
 - `APP_ENV`: `development`, `test`, `staging`, or `production`.
 - `DATABASE`: SQLite file path for non-local environments.
 - `AUDIO_SAVE_DIR`: upload storage directory for non-local environments.
-- `SERVER_DELETE_KEY`: required for `production`; when unset, `DELETE /users` rejects every request (pre-v1.2.0 name: `ADMIN_API_KEY`, still accepted).
+- `MAINTAINER_DELETE_KEY`: lets maintainers delete any user. Never put it in an app; must differ from `SERVER_DELETE_KEY`.
+- `SERVER_DELETE_KEY`: the key inside apps from before v1.7.0; deletes only users without a confirmed token (pre-v1.2.0 name: `ADMIN_API_KEY`, still accepted). `production` requires at least one of the two keys.
 - `MIN_COHORT_SIZE`: minimum cohort size for comparison analytics.
 - `MIN_USER_ASSESSMENTS`: minimum scored assessments for user comparison.
 

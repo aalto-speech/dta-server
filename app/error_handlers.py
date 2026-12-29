@@ -18,6 +18,10 @@ class ErrorType(StrEnum):
 
     BAD_REQUEST = "BAD_REQUEST"
     INVALID_API_KEY = "INVALID_API_KEY"
+    # 403: the user's own token is missing or wrong.
+    INVALID_TOKEN = "INVALID_TOKEN"
+    # 409 on /users/token: a confirmed token is never replaced.
+    TOKEN_ALREADY_CONFIRMED = "TOKEN_ALREADY_CONFIRMED"
     USER_NOT_FOUND = "USER_NOT_FOUND"
     # Unused since v1.6.0 (missing consent returns USER_NOT_FOUND); kept for old clients.
     USER_CONSENT_MISSING = "USER_CONSENT_MISSING"

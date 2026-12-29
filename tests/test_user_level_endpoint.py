@@ -48,6 +48,7 @@ def _add_user(db, guid: str, level: str = "A1"):
 
     db.create_user(CreateUserInput(
         guid=guid,
+        token_hash="hash",
         consent_accepted=True,
         consent_timestamp=datetime.now(timezone.utc),
         finnish_self_assessment=level,
