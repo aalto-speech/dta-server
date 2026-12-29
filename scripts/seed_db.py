@@ -189,6 +189,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
 
 def _truncate_tables(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM user_events")
+    conn.execute("DELETE FROM user_tokens")
     conn.execute("DELETE FROM feedback")
     conn.execute("DELETE FROM user_requests")
     conn.execute("DELETE FROM user_cefr_history")

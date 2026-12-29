@@ -36,6 +36,10 @@ GLOBAL_PER_IP = RateLimit("global_ip", limit=600, window_seconds=60)
 # New accounts: room for a classroom, not for a script.
 ONBOARDING_PER_IP = RateLimit("onboarding_ip", limit=60, window_seconds=3600)
 
+# Issuing and confirming tokens: every installed app does both once after updating, so a class
+# on one network may do so together.
+TOKEN_PER_IP = RateLimit("token_ip", limit=200, window_seconds=3600)
+
 # Recordings: up to 10 MB each, plus serialised GPU time. Per IP, room for a class of 30 on
 # one network, each recording about every 2 minutes (150 per 10 minutes).
 SPEECH_PER_IP = RateLimit("speech_ip", limit=200, window_seconds=600)
@@ -49,7 +53,7 @@ COMPARISON_PER_USER = RateLimit("comparison_user", limit=120, window_seconds=600
 # Cohort changes; frequent moves would probe other cohorts' rankings.
 LEVEL_PER_USER = RateLimit("level_user", limit=20, window_seconds=3600)
 
-# Maintainer-only; bounds delete-key guessing.
+# Once per user; bounds guessing of keys and tokens.
 DELETE_PER_IP = RateLimit("delete_ip", limit=60, window_seconds=3600)
 
 

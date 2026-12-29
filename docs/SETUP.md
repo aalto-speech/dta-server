@@ -52,7 +52,7 @@ chmod +x ./setup.sh
              -e ACME_EMAIL=john.smith@example.com \
              -e DOMAIN=example.com \
              -e APP_ENV=production \
-             -e SERVER_DELETE_KEY=your-secret-delete-key
+             -e MAINTAINER_DELETE_KEY=your-secret-delete-key
   set -o history
   ```
 
@@ -70,7 +70,7 @@ of `:latest`, and typically has no GPU. Differences from the production install:
              -e ACME_EMAIL=<your-email> \
              -e DOMAIN=<staging-domain> \
              -e APP_ENV=staging \
-             -e SERVER_DELETE_KEY=$(openssl rand -hex 32)
+             -e MAINTAINER_DELETE_KEY=$(openssl rand -hex 32)
   ```
 
 - After setup, append the staging overrides to `~/.config/dta/env`:
@@ -297,7 +297,8 @@ when the line is left empty.
 | `AUDIO_SAVE_DIR`       | `/data/audio`     | Directory for saving audio files.                                    |
 | `LOGS_SAVE_DIR`        | `/data/logs`      | Directory for saving log files.                                      |
 | `LOG_LEVEL`            | `INFO`            | Logging level (compose default; the app alone defaults to WARNING).  |
-| `SERVER_DELETE_KEY`    | empty             | Authorises `DELETE /users` — the only thing it opens. Required in production; when empty, `DELETE /users` always returns 403. Renamed from `ADMIN_API_KEY` in v1.2.0; the old name is still read, with a startup warning. |
+| `MAINTAINER_DELETE_KEY` | empty            | Authorises `DELETE /users` for any user (since v1.7.0). For maintainers only: never put it in an app, and never reuse `SERVER_DELETE_KEY` (the app refuses to start). Production requires this or `SERVER_DELETE_KEY`; without this one, users with a confirmed token can only be deleted from their own app. |
+| `SERVER_DELETE_KEY`    | empty             | The key inside apps from before v1.7.0. Authorises `DELETE /users` only for users without a confirmed token. Keep it unchanged while those apps are in use. Renamed from `ADMIN_API_KEY` in v1.2.0; the old name is still read, with a startup warning. |
 | `MIN_COHORT_SIZE`      | `100`             | Minimum cohort size for analytics or assessments.                    |
 | `MIN_USER_ASSESSMENTS` | `3`               | Minimum number of user assessments required.                         |
 | `RATE_LIMIT_ENABLED`   | `true`            | Enforce request rate limits (429 `RATE_LIMITED`). Set `false` only for load tests. Off by default when `APP_ENV=test`. |

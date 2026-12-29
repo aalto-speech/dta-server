@@ -36,10 +36,11 @@
 		max_size 10MB
 	}
 
-	# Logging, without the DELETE /users key headers and with client IPs masked
+	# Logging, without the user tokens and delete keys and with client IPs masked
 	log {
 		output file /var/log/caddy/access.log
 		format filter {
+			request>headers>Authorization delete
 			request>headers>X-Delete-Key delete
 			request>headers>X-Api-Key delete
 			request>headers>X-Forwarded-For delete

@@ -201,6 +201,7 @@ class CreateUserInput(BaseModel):
     """Internal DB input for creating a user row. Metadata fields may be None."""
 
     guid: UUID
+    token_hash: str
     consent_accepted: bool
     consent_timestamp: datetime
     finnish_self_assessment: CEFRLevel

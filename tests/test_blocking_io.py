@@ -34,6 +34,12 @@ REQUESTS = [
                            "finnish_self_assessment": "A1"}}, id="onboarding"),
     pytest.param("app.services.admin_service.auth.validate_delete_access", "DELETE", "/users",
                  {"data": {"guid": GUID}, "headers": {"X-Delete-Key": "k"}}, id="delete"),
+    pytest.param("app.services.token_service.issue_user_token", "POST", "/users/token",
+                 {"json": {"guid": GUID}}, id="token"),
+    pytest.param("app.services.token_service.confirm_user_token", "POST",
+                 "/users/token/confirm",
+                 {"json": {"guid": GUID}, "headers": {"Authorization": "Bearer t"}},
+                 id="token confirm"),
 ]
 
 

@@ -25,6 +25,7 @@ from app.models.user_requests import (
     GetUserConsentInput,
     RequestStatus,
 )
+from app.models.user_tokens import StoredUserToken, UserTokenInput
 from app.models.users import SetUserCEFRLevelInput
 from app.utils.ranking import build_display
 
@@ -239,7 +240,7 @@ def get_cohort_stats(
 
 
 def create_user(data: CreateUserInput) -> None:
-    """Insert a user row from onboarding data."""
+    """Insert a user row from onboarding data, with their first token."""
 
     consent_timestamp = data.consent_timestamp.isoformat()
 
@@ -283,6 +284,62 @@ def create_user(data: CreateUserInput) -> None:
             "INSERT INTO user_cefr_history (guid, cefr_level, source) VALUES (?, ?, ?)",
             (str(data.guid), data.finnish_self_assessment, "self_report"),
         )
+        db.execute(
+            "INSERT INTO user_tokens (guid, token_hash) VALUES (?, ?)",
+            (str(data.guid), data.token_hash),
+        )
+
+
+def issue_user_token(data: UserTokenInput) -> bool:
+    """Store a new token hash, replacing an unconfirmed one.
+
+    Returns False if the user has already confirmed a token. Raises sqlite3.IntegrityError
+    for an unknown user.
+    """
+
+    query = """
+        INSERT INTO user_tokens (guid, token_hash) VALUES (?, ?)
+        ON CONFLICT (guid) DO UPDATE SET
+            token_hash = excluded.token_hash,
+            created_at = CURRENT_TIMESTAMP
+        WHERE confirmed_at IS NULL
+    """
+
+    with database() as db:
+        return db.execute(query, (str(data.guid), data.token_hash)).rowcount == 1
+
+
+def confirm_user_token(data: UserTokenInput) -> bool:
+    """Mark a token as held by the client. Returns False if it is not the user's token."""
+
+    query = """
+        UPDATE user_tokens SET confirmed_at = COALESCE(confirmed_at, CURRENT_TIMESTAMP)
+        WHERE guid = ? AND token_hash = ?
+    """
+
+    with database() as db:
+        return db.execute(query, (str(data.guid), data.token_hash)).rowcount == 1
+
+
+def get_user_token(guid: UUID) -> StoredUserToken | None:
+    """Return the user's stored token, or None if they have none."""
+
+    with database() as db:
+        row = db.execute(
+            "SELECT token_hash, confirmed_at IS NOT NULL FROM user_tokens WHERE guid = ?",
+            (str(guid),),
+        ).fetchone()
+
+    return StoredUserToken(token_hash=row[0], confirmed=bool(row[1])) if row else None
+
+
+def user_exists(guid: UUID) -> bool:
+    """Check whether a user exists, with or without consent."""
+
+    with database() as db:
+        row = db.execute("SELECT 1 FROM users WHERE guid = ?", (str(guid),)).fetchone()
+
+    return row is not None
 
 
 def set_user_cefr_level(data: SetUserCEFRLevelInput) -> bool:

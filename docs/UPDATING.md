@@ -33,7 +33,8 @@ It works the same on staging and production (the tag comes from `DTA_TAG` in
    the containers, not what was pulled before, so if a run fails partway, running it
    again finishes the update;
 2. compares `Caddyfile`, `compose.yaml`, `dta-compose.service` and itself with the
-   versions in the release it just pulled, and tells you which differ;
+   versions in the release it just pulled, and tells you which differ. It also warns if
+   `MAINTAINER_DELETE_KEY` is missing from the env file or `compose.yaml`;
 3. fetches the release's migration scripts, stops the stack, and runs every
    `scripts/dta_production/migrate_v*.py` in version order. They are idempotent, so the
    ones already applied print "nothing to do", and each one backs up the database before
@@ -148,14 +149,14 @@ with the stack stopped; it is idempotent, backs up first, and verifies afterward
 ```bash
 systemctl --user stop dta-compose.service
 DB=$(podman volume inspect -f '{{.Mountpoint}}' dta_database)/dta.db
-python3 scripts/dta_production/migrate_v1_5_0.py --db "$DB"           # dry run first
-python3 scripts/dta_production/migrate_v1_5_0.py --db "$DB" --apply
+python3 scripts/dta_production/migrate_v1_7_0.py --db "$DB"           # dry run first
+python3 scripts/dta_production/migrate_v1_7_0.py --db "$DB" --apply
 systemctl --user start dta-compose.service
 ```
 
 Each script migrates from the release before it, so a database several releases behind
 runs them in version order (`migrate_v1_3_0.py`, then `migrate_v1_4_0.py`, then
-`migrate_v1_5_0.py`). A script that has nothing to do says so and exits.
+`migrate_v1_5_0.py`, then `migrate_v1_7_0.py`). A script that has nothing to do says so and exits.
 
 - **v1.3.0** adds `users.current_cefr_level` and `feedback.updated_at`, collapses duplicate
   feedback answers, and backfills `user_cefr_history`.
@@ -163,6 +164,12 @@ runs them in version order (`migrate_v1_3_0.py`, then `migrate_v1_4_0.py`, then
   record outlives the user it records.
 - **v1.5.0** adds the `user_events` table, the `user_event_durations` view and their
   indexes, for `POST /events`.
+- **v1.7.0** adds the `user_tokens` table. Also:
+  - add `MAINTAINER_DELETE_KEY` (`openssl rand -hex 32`) to `~/.config/dta/env`;
+  - pass it to the app in `~/dta/compose.yaml`, next to `SERVER_DELETE_KEY`. On production, add
+    the line by hand, because replacing the file loses the GPU and host network edits:
+    `MAINTAINER_DELETE_KEY: ${MAINTAINER_DELETE_KEY:-}`;
+  - update the `Caddyfile`, which now strips user tokens from the access log.
 
 **Collected assessments and audio survive** — that is the point of migrating rather than
 recreating.

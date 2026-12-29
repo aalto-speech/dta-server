@@ -1,16 +1,18 @@
 import sqlite3
 
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse
 
 from app.db import create_user
 from app.error_handlers import AppError, ErrorType
 from app.models.onboarding import CreateUserInput, OnboardingRequest
+from app.models.user_tokens import UserTokenResponse
 from app.utils.logger import get_logger
+from app.utils.tokens import generate_token, hash_token
 
 logger = get_logger(__name__)
 
 
-def create_onboarding_user(data: OnboardingRequest) -> Response:
+def create_onboarding_user(data: OnboardingRequest) -> JSONResponse:
     """Create a user from onboarding data.
 
     A 409 always means the guid is taken, so the client can retry with a new one. `guid` is
@@ -20,12 +22,13 @@ def create_onboarding_user(data: OnboardingRequest) -> Response:
         data: Onboarding payload containing profile and language background fields.
 
     Returns:
-        Response: 201 when the user is created.
+        JSONResponse: 201 with the user's token when the user is created.
 
     Raises:
         AppError: 409 when the guid is already registered.
     """
 
+    token = generate_token()
     try:
         create_user(CreateUserInput(
             app_version=data.app_version,
@@ -39,6 +42,7 @@ def create_onboarding_user(data: OnboardingRequest) -> Response:
             consent_accepted=data.consent_accepted,
             consent_timestamp=data.consent_timestamp,
             guid=data.guid,
+            token_hash=hash_token(token),
         ))
     except sqlite3.IntegrityError as err:
         # Info, not error: in practice this is a retried or duplicated request.
@@ -50,4 +54,5 @@ def create_onboarding_user(data: OnboardingRequest) -> Response:
         ) from err
 
     logger.info("Created onboarding user %s", data.guid)
-    return Response(status_code=201)
+    return JSONResponse(
+        content=UserTokenResponse(token=token).model_dump(), status_code=201)

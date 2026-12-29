@@ -6,6 +6,13 @@ Servers report their version in `GET /status` (`version`) and in OpenAPI `info.v
 feature-detect against that instead of guessing (both were added in v1.2.0; on older
 servers the `version` key is simply absent).
 
+**Changed in v1.7.0**, each explained at its endpoint below:
+
+| Change | Where |
+| --- | --- |
+| Each user has their own token: onboarding returns it, and the app stores and confirms it | [User tokens](#user-tokens) |
+| `DELETE /users` takes that token. **Remove `SERVER_DELETE_KEY` from the app** | [User deletion](#user-deletion) |
+
 **Changed in v1.6.0**, each explained at its endpoint below:
 
 | Change | Where |
@@ -49,8 +56,9 @@ scores — and those are where integrations actually go wrong.
 - There is no login and no session. Every request identifies the user by a `guid` your
   app generates once (a UUID v4) and stores locally. Treat it as the user's identity:
   if it is lost, their history is unreachable.
-- No authentication on user endpoints. `DELETE /users` is maintainer-only (`X-Delete-Key`) and
-  is not for the app to call — see [User deletion](#user-deletion).
+- The `guid` is not a secret: the app shows it, and it appears in logs and exports. Deleting
+  the user therefore needs their [token](#user-tokens). The other user endpoints need no
+  authentication.
 - Request body limit is 10 MB (enforced by the proxy and again by the app). The proxy's
   413 is `FILE_TOO_LARGE` with `max_size_bytes` only (no `size_bytes`); its other errors,
   such as a 502 while the server restarts, are `HTTP_ERROR`. Both use the envelope below.
@@ -81,7 +89,7 @@ Branch on `detail.type`, never on the message text. Types you can receive:
 `BAD_REQUEST`, `INVALID_API_KEY`, `USER_NOT_FOUND`, `ASSESSMENT_NOT_FOUND`,
 `UNSUPPORTED_MEDIA_TYPE`, `FILE_TOO_LARGE`, `AUDIO_TOO_SHORT`, `AUDIO_TOO_LONG`,
 `SCORING_UNAVAILABLE`, `RATE_LIMITED`,
-`NOT_IMPLEMENTED`, `GUID_ALREADY_REGISTERED`, `DATABASE_CONSTRAINT_ERROR`,
+`NOT_IMPLEMENTED`, `INVALID_TOKEN`, `TOKEN_ALREADY_CONFIRMED`, `GUID_ALREADY_REGISTERED`, `DATABASE_CONSTRAINT_ERROR`,
 `DATABASE_UNAVAILABLE`, `DATABASE_ERROR`, `INTERNAL_SERVER_ERROR`, `HTTP_ERROR`,
 `VALIDATION_ERROR`.
 
@@ -124,6 +132,8 @@ same network (a classroom, a mobile carrier) share only the per-address limits. 
 | --- | --- |
 | Any request, per IP address | 600 per minute |
 | `POST /onboarding`, per IP address | 60 per hour |
+| `POST /users/token` and `/users/token/confirm` together, per IP address | 200 per hour |
+| `DELETE /users`, per IP address | 60 per hour |
 | `POST /speech/assess`, per IP address | 200 per 10 minutes |
 | `POST /speech/assess`, per user | 20 per 10 minutes |
 | `POST /feedback`, per user | 120 per 10 minutes |
@@ -137,7 +147,9 @@ after `Retry-After`.
 ## The call sequence
 
 ```
-first launch ──► POST /onboarding          (once, after consent)
+first launch ──► POST /onboarding          (once, after consent; returns the token)
+                      │
+                 POST /users/token/confirm (once the token is stored)
                       │
 record audio ──► POST /speech/assess       (per recording; returns scores + transcript)
                       │
@@ -145,7 +157,7 @@ record audio ──► POST /speech/assess       (per recording; returns scores 
                       └──► POST /analytics/comparison  (optional, cohort position)
 
 user changes their level ──► PATCH  /users/level   (guid + target level)
-user asks to be forgotten ─► DELETE /users         (guid + X-Delete-Key)
+user asks to be forgotten ─► DELETE /users         (guid + the user's token)
 ```
 
 ---
@@ -207,7 +219,8 @@ switches these fields from checkboxes to a free-text box needs no server change 
 column simply starts holding sentences instead of enum-ish words. Nothing on the server
 parses their contents; whoever analyses the column later should expect free text.
 
-Returns **201** with no body. Sending the same `guid` twice returns **409**
+Returns **201** with the user's token, `{"token": "..."}`: store it, then
+[confirm it](#user-tokens). Before v1.7.0 the body was empty. Sending the same `guid` twice returns **409**
 `GUID_ALREADY_REGISTERED` — onboard once and persist a local flag.
 
 **A 409 from this endpoint means the guid is taken and nothing else.** `users` has exactly
@@ -668,6 +681,27 @@ Returns **200** `{"guid": "...", "cefr_level": "A2"}` — the level as stored. *
 
 No key or extra credential: the guid is the scope, as on every other app endpoint.
 
+## User tokens
+
+Added in v1.7.0. The token proves that a request comes from the user's own app. Treat it like a
+password: never show or log it.
+
+| Request | Send | Returns |
+| --- | --- | --- |
+| `POST /users/token` | `guid` | **201** `{"token": "..."}`. **404** `USER_NOT_FOUND`. **409** `TOKEN_ALREADY_CONFIRMED` |
+| `POST /users/token/confirm` | `guid`, and the header `Authorization: Bearer <token>` | **204**, also when repeated. **403** `INVALID_TOKEN` |
+
+At every launch, for an onboarded user:
+
+1. **No token stored?** Call `POST /users/token` and store the reply. This covers users from
+   before v1.7.0.
+2. **Token not confirmed yet?** Call `POST /users/token/confirm`, and remember when it succeeds.
+   On a 403, forget the token and start again from step 1.
+
+Store the token *before* confirming it. An unconfirmed token can be replaced, so a lost reply
+costs nothing. A confirmed one cannot: a user who loses it (409 in step 1) has to ask a
+maintainer to delete their data.
+
 ## User deletion
 
 `DELETE /users` erases the user: the database rows and the stored audio recordings,
@@ -677,25 +711,27 @@ stays visible and retryable.
 | Field | Type | Notes |
 | --- | --- | --- |
 | `guid` | UUID | in the JSON body (yes, a body on DELETE — `UnityWebRequest.Delete` sends none, so build the request by hand) |
-| `X-Delete-Key` | header | must equal the server's `SERVER_DELETE_KEY` |
+| `Authorization` | header | `Bearer <token>`, the user's [token](#user-tokens). It need not be confirmed |
 
 | Status | Meaning | What to tell the user |
 | --- | --- | --- |
-| **204** | The data is gone. Not "accepted" — gone. | "Your data has been deleted." |
-| **403** | The key did not match | Nothing the user can fix — see below |
+| **204** | The data is gone. Not "accepted" — gone. Also returned when the user was already deleted, so a retry is safe | "Your data has been deleted." |
+| **403** | The token did not match | Nothing the user can fix — see below |
 | **500** | The erase itself failed; logged and recorded for a maintainer | "Removal from our servers is underway." |
 
 > [!WARNING]
 > **Treat 403 as terminal, and loud.** It is the one failure that cannot be retried into
-> success: the key is wrong, so every retry returns 403 forever. If the client wipes local
+> success: the token is wrong, so every retry returns 403 forever. If the client wipes local
 > data, tells the learner "request received", and queues a silent retry, then the learner
 > believes they were forgotten, the guid that could find their rows is gone from the
 > device, and the server still holds everything. That is a data-protection failure with no
 > alarm on it. Fail visibly on 403 instead of queueing.
 
-The key is a deterrent, not a secret — it ships in the APK and is extractable, like the
-server URL beside it. It exists so that deletion is not a bare unauthenticated endpoint
-that anyone who guesses a guid can call.
+If the request may have to be retried after local data is wiped, keep the token together with
+the guid until the server answers 204.
+
+**Apps from before v1.7.0** send `X-Delete-Key` with a key that ships in the APK, where anyone
+can extract it. It still works, but only for users without a confirmed token.
 
 **A deleted guid can be re-onboarded** — the guid is not burned. Generating a fresh guid
 instead is equally fine (that person then appears twice in the data over time, which the
@@ -722,8 +758,9 @@ v1.3.0.
 - Microphone capture: record 16 kHz mono and write a plain PCM WAV header. Unity's
   `AudioClip` is float data — convert to 16-bit PCM before writing, or the server
   rejects it as an invalid WAV.
-- Persist the `guid` in `PlayerPrefs` (or better, platform secure storage) on first run
-  and never regenerate it.
+- Persist the `guid` and the token in `PlayerPrefs` on first run and never regenerate the
+  `guid`. If you use platform secure storage for the token instead, check what a restored
+  backup does: the guid may come back on a new device without the token.
 
 ## Testing against a server
 

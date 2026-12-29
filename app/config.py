@@ -38,7 +38,9 @@ class Settings:  # pylint: disable=too-many-instance-attributes
         audio_save_dir: Directory where uploaded audio files will be stored.
         logs_save_dir: Directory where log files will be stored.
         log_level: Logging level used by the application logger.
-        server_delete_key: Key that authorises DELETE /users, required in production.
+        server_delete_key: Key shipped in older apps. Authorises DELETE /users only for users
+            without a confirmed token.
+        maintainer_delete_key: Key that authorises DELETE /users for any user. Never shipped.
         min_cohort_size: Minimum number of users required in a cohort for analytics to be returned.
         min_user_assessments: Minimum number of assessments a user must have for comparison analytics.
         asa_url: Base URL of the inference service.
@@ -53,6 +55,7 @@ class Settings:  # pylint: disable=too-many-instance-attributes
     logs_save_dir: str
     log_level: str
     server_delete_key: str
+    maintainer_delete_key: str
     min_cohort_size: int
     min_user_assessments: int
     asa_url: str
@@ -187,6 +190,11 @@ def _build_settings() -> Settings:
         server_delete_key = legacy_delete_key
         logging.getLogger(__name__).warning(
             "ADMIN_API_KEY is deprecated; rename it to SERVER_DELETE_KEY in the env file")
+    maintainer_delete_key = os.getenv("MAINTAINER_DELETE_KEY", "")
+    if maintainer_delete_key and maintainer_delete_key == server_delete_key:
+        # Otherwise the key inside older apps would delete anyone.
+        raise RuntimeError(
+            "MAINTAINER_DELETE_KEY must differ from SERVER_DELETE_KEY")
     min_cohort_size = _parse_int_env(
         "MIN_COHORT_SIZE", default=100, minimum=2)
     min_user_assessments = _parse_int_env(
@@ -196,8 +204,13 @@ def _build_settings() -> Settings:
     # GPU scoring takes ~2-8 s; CPU staging takes 30-60 s and sets ASA_TIMEOUT=300.
     asa_timeout = _parse_float_env("ASA_TIMEOUT", default=60.0, minimum=1.0)
 
-    if env == AppEnv.PRODUCTION and not server_delete_key:
-        raise RuntimeError("SERVER_DELETE_KEY must be set in production")
+    if env == AppEnv.PRODUCTION and not maintainer_delete_key:
+        if not server_delete_key:
+            raise RuntimeError(
+                "MAINTAINER_DELETE_KEY or SERVER_DELETE_KEY must be set in production")
+        logger.warning(
+            "MAINTAINER_DELETE_KEY is not set: users with a confirmed token can only be "
+            "deleted from their own app")
 
     # Baked into the image by CI; the default marks a build outside it.
     server_version = os.getenv("DTA_SERVER_VERSION", "0.0.0-dev").strip() or "0.0.0-dev"
@@ -212,6 +225,7 @@ def _build_settings() -> Settings:
         logs_save_dir=logs_save_dir,
         log_level=log_level,
         server_delete_key=server_delete_key,
+        maintainer_delete_key=maintainer_delete_key,
         min_cohort_size=min_cohort_size,
         min_user_assessments=min_user_assessments,
         asa_url=asa_url,

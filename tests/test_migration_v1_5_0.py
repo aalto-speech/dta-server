@@ -3,9 +3,10 @@
 """The v1.4.0 -> v1.5.0 in-place migration must land on exactly the v1.5.0 schema.
 
 The migration script carries hand-copied DDL for `user_events`, its view and its indexes.
-These tests are what stops that copy drifting from app/schema.sql.
+These tests are what stops that copy drifting from the released schema.
 
-tests/fixtures/schema_v1_4_0.sql is the released v1.4.0 schema, captured from the tag.
+tests/fixtures/schema_v1_4_0.sql and schema_v1_5_0.sql are the released schemas, captured
+from the tags.
 """
 
 import importlib.util
@@ -18,7 +19,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "dta_production" / "migrate_v1_5_0.py"
-SCHEMA_V1_5_0 = REPO / "app" / "schema.sql"
+SCHEMA_V1_5_0 = Path(__file__).parent / "fixtures" / "schema_v1_5_0.sql"
 SCHEMA_V1_4_0 = Path(__file__).parent / "fixtures" / "schema_v1_4_0.sql"
 
 
